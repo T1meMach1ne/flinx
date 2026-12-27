@@ -52,6 +52,19 @@ export interface CustomRedactRule {
   replacement: string;
 }
 
+export interface WebDavConfig {
+  url: string;
+  username: string;
+  password: string;
+}
+
+export interface SyncImportSummary {
+  settings_restored: number;
+  snippets_merged: number;
+  scripts_merged: number;
+  pinned_merged: number;
+}
+
 export interface FlintSettings {
   max_history: number;
   ignored_apps: string[];
@@ -63,6 +76,7 @@ export interface FlintSettings {
   theme: "dark" | "light" | "system";
   privacy_mask: boolean;
   web_search_engines: WebSearchEngine[];
+  webdav: WebDavConfig;
 }
 
 export interface SaveSettingsResponse {

@@ -76,6 +76,24 @@ pub struct UpsertScriptInput {
     pub working_dir: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncBundle {
+    pub version: String,
+    pub exported_at: i64,
+    pub settings: HashMap<String, String>,
+    pub snippets: Vec<Snippet>,
+    pub scripts: Vec<ScriptCommand>,
+    pub pinned_clipboard: Vec<ClipboardItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncImportSummary {
+    pub settings_restored: usize,
+    pub snippets_merged: usize,
+    pub scripts_merged: usize,
+    pub pinned_merged: usize,
+}
+
 pub struct FlintDb {
     conn: Connection,
     path: String,
@@ -842,6 +860,148 @@ impl FlintDb {
             .execute("DELETE FROM scripts WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    // ---- Export / Import / Cross-Device Sync Bundle ----
+
+    pub fn export_sync_bundle(&self, app_version: &str) -> Result<SyncBundle, DbError> {
+        const PORTABLE_KEYS: &[&str] = &[
+            "max_history",
+            "ignored_apps",
+            "workspace_roots",
+            "custom_redact_rules",
+            "shortcuts",
+            "theme",
+            "privacy_mask",
+            "web_search_engines",
+        ];
+
+        let all_settings = self.get_all_settings()?;
+        let mut settings = HashMap::new();
+        for k in PORTABLE_KEYS {
+            if let Some(v) = all_settings.get(*k) {
+                settings.insert((*k).to_string(), v.clone());
+            }
+        }
+
+        let snippets = self.list_snippets(None)?;
+        let scripts = self.list_scripts()?;
+
+        let mut pinned_clipboard = Vec::new();
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+            FROM clipboard_items
+            WHERE pinned = 1 AND kind IN ('text', 'code')
+            ORDER BY updated_at DESC
+            LIMIT 100
+            "#,
+        )?;
+        let rows = stmt.query_map([], row_to_clipboard_item)?;
+        for r in rows {
+            pinned_clipboard.push(r?);
+        }
+
+        Ok(SyncBundle {
+            version: app_version.to_string(),
+            exported_at: Utc::now().timestamp_millis(),
+            settings,
+            snippets,
+            scripts,
+            pinned_clipboard,
+        })
+    }
+
+    pub fn import_sync_bundle(&self, bundle: &SyncBundle) -> Result<SyncImportSummary, DbError> {
+        const PORTABLE_KEYS: &[&str] = &[
+            "max_history",
+            "ignored_apps",
+            "workspace_roots",
+            "custom_redact_rules",
+            "shortcuts",
+            "theme",
+            "privacy_mask",
+            "web_search_engines",
+        ];
+
+        let mut settings_restored = 0usize;
+        for (k, v) in &bundle.settings {
+            if PORTABLE_KEYS.contains(&k.as_str()) {
+                self.set_setting(k, v)?;
+                settings_restored += 1;
+            }
+        }
+
+        // Idempotent merge of snippets (match by keyword or title+body)
+        let existing_snips = self.list_snippets(None)?;
+        let mut snippets_merged = 0usize;
+        for s in &bundle.snippets {
+            let match_id = existing_snips
+                .iter()
+                .find(|e| {
+                    (s.keyword.is_some() && e.keyword == s.keyword)
+                        || (e.title == s.title && e.body == s.body)
+                })
+                .map(|e| e.id);
+            let _ = self.upsert_snippet(UpsertSnippetInput {
+                id: match_id,
+                title: s.title.clone(),
+                keyword: s.keyword.clone(),
+                body: s.body.clone(),
+                category: s.category.clone(),
+            })?;
+            snippets_merged += 1;
+        }
+
+        // Idempotent merge of scripts (match by keyword or title+script)
+        let existing_scripts = self.list_scripts()?;
+        let mut scripts_merged = 0usize;
+        for sc in &bundle.scripts {
+            let match_id = existing_scripts
+                .iter()
+                .find(|e| {
+                    (sc.keyword.is_some() && e.keyword == sc.keyword)
+                        || (e.title == sc.title && e.script == sc.script)
+                })
+                .map(|e| e.id);
+            let _ = self.upsert_script(UpsertScriptInput {
+                id: match_id,
+                title: sc.title.clone(),
+                keyword: sc.keyword.clone(),
+                shell: sc.shell.clone(),
+                script: sc.script.clone(),
+                working_dir: sc.working_dir.clone(),
+            })?;
+            scripts_merged += 1;
+        }
+
+        // Idempotent merge of pinned text/code clipboard items
+        let mut pinned_merged = 0usize;
+        for item in &bundle.pinned_clipboard {
+            if item.kind != "text" && item.kind != "code" {
+                continue;
+            }
+            let upserted = self.upsert_clipboard_item(
+                &item.kind,
+                &item.content,
+                &item.preview,
+                &item.content_hash,
+                item.source_app.as_deref(),
+                0,
+            )?;
+            self.conn.execute(
+                "UPDATE clipboard_items SET pinned = 1 WHERE id = ?1",
+                params![upserted.id],
+            )?;
+            pinned_merged += 1;
+        }
+
+        Ok(SyncImportSummary {
+            settings_restored,
+            snippets_merged,
+            scripts_merged,
+            pinned_merged,
+        })
+    }
 }
 
 fn row_to_script(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScriptCommand> {
@@ -1033,5 +1193,38 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn sync_bundle_export_and_idempotent_import() {
+        let (db1, path1) = temp_db();
+        db1.set_setting("theme", "light").unwrap();
+        let pinned = db1
+            .upsert_clipboard_item("code", "let x = 42;", "let x = 42;", "pin_hash_1", Some("Code.exe"), 50)
+            .unwrap();
+        db1.toggle_pin_clipboard(pinned.id).unwrap();
+
+        let bundle = db1.export_sync_bundle("0.2.0").expect("export");
+        assert_eq!(bundle.settings.get("theme").map(String::as_str), Some("light"));
+        assert_eq!(bundle.pinned_clipboard.len(), 1);
+        assert!(bundle.snippets.len() >= 4);
+        assert!(bundle.scripts.len() >= 3);
+
+        // Import into a clean second DB, then import again to verify idempotency
+        let (db2, path2) = temp_db();
+        let sum1 = db2.import_sync_bundle(&bundle).expect("import 1");
+        assert_eq!(sum1.pinned_merged, 1);
+        assert_eq!(db2.get_setting("theme").unwrap().as_deref(), Some("light"));
+        let snip_count_after_1 = db2.list_snippets(None).unwrap().len();
+        let script_count_after_1 = db2.list_scripts().unwrap().len();
+
+        let _sum2 = db2.import_sync_bundle(&bundle).expect("import 2");
+        assert_eq!(db2.list_snippets(None).unwrap().len(), snip_count_after_1);
+        assert_eq!(db2.list_scripts().unwrap().len(), script_count_after_1);
+
+        drop(db1);
+        drop(db2);
+        let _ = std::fs::remove_file(path1);
+        let _ = std::fs::remove_file(path2);
     }
 }

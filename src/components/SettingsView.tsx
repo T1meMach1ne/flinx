@@ -3,6 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Download,
   Globe,
   Keyboard,
   Moon,
@@ -11,12 +15,14 @@ import {
   Shield,
   Sun,
   Trash2,
+  Upload,
 } from "lucide-react";
 import type {
   AppStatus,
   CustomRedactRule,
   FlintSettings,
   SaveSettingsResponse,
+  SyncImportSummary,
   WebSearchEngine,
 } from "../types/flint";
 
@@ -71,6 +77,7 @@ export default function SettingsView({
   const [newEngKw, setNewEngKw] = useState("");
   const [newEngName, setNewEngName] = useState("");
   const [newEngUrl, setNewEngUrl] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
   const [recordingKey, setRecordingKey] = useState<"launcher" | "clipboard" | "media" | null>(null);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
@@ -110,6 +117,7 @@ export default function SettingsView({
           { keyword: "gh", name: "GitHub", url_template: "https://github.com/search?q={query}" },
           { keyword: "bd", name: "百度", url_template: "https://www.baidu.com/s?wd={query}" },
         ],
+        webdav: { url: "", username: "", password: "" },
       };
       setSettings(fallback);
       setIgnoredInput(fallback.ignored_apps.join(", "));
@@ -213,6 +221,64 @@ export default function SettingsView({
     const count = await invoke<number>("clear_unpinned_clipboard");
     onRefreshStatus();
     onNotify(`已清空 ${count} 条未置顶剪贴板记录`);
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const saved = await invoke<string>("export_backup_file");
+      onNotify(`备份已导出至 ${saved}`);
+    } catch (e) {
+      if (!String(e).includes("取消")) onNotify(String(e));
+    }
+  };
+
+  const handleImportBackup = async () => {
+    try {
+      const sum = await invoke<SyncImportSummary>("import_backup_file");
+      const fresh = await invoke<FlintSettings>("get_settings");
+      setSettings(fresh);
+      setIgnoredInput(fresh.ignored_apps.join(", "));
+      setRootsInput(fresh.workspace_roots.join("\n"));
+      onRefreshStatus();
+      onNotify(
+        `导入成功：${sum.snippets_merged} 片段 · ${sum.scripts_merged} 脚本 · ${sum.pinned_merged} 置顶`
+      );
+    } catch (e) {
+      if (!String(e).includes("取消")) onNotify(String(e));
+    }
+  };
+
+  const handleWebDavPush = async () => {
+    if (!settings) return;
+    setSyncBusy(true);
+    try {
+      const msg = await invoke<string>("webdav_push_sync", { cfg: settings.webdav });
+      onNotify(msg);
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleWebDavPull = async () => {
+    if (!settings) return;
+    setSyncBusy(true);
+    try {
+      const sum = await invoke<SyncImportSummary>("webdav_pull_sync", { cfg: settings.webdav });
+      const fresh = await invoke<FlintSettings>("get_settings");
+      setSettings(fresh);
+      setIgnoredInput(fresh.ignored_apps.join(", "));
+      setRootsInput(fresh.workspace_roots.join("\n"));
+      onRefreshStatus();
+      onNotify(
+        `WebDAV 拉取合并完成：${sum.snippets_merged} 片段 · ${sum.scripts_merged} 脚本 · ${sum.pinned_merged} 置顶`
+      );
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      setSyncBusy(false);
+    }
   };
 
   return (
@@ -533,6 +599,84 @@ export default function SettingsView({
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
+        </div>
+      </div>
+
+      {/* Row 6: Backup & Cross-Device WebDAV Sync */}
+      <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+            <Cloud className="h-3.5 w-3.5 text-sky-400" /> 备份与跨设备同步（JSON 导出导入 / WebDAV）
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleExportBackup}
+              className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10"
+            >
+              <Download className="h-3 w-3" /> 导出 JSON
+            </button>
+            <button
+              onClick={handleImportBackup}
+              className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10"
+            >
+              <Upload className="h-3 w-3" /> 导入 JSON
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-12 gap-1.5">
+          <input
+            value={settings.webdav?.url ?? ""}
+            onChange={(e) =>
+              setSettings({
+                ...settings,
+                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), url: e.target.value },
+              })
+            }
+            placeholder="WebDAV 目录或文件 URL（如坚果云 https://dav.jianguoyun.com/dav/flint/）"
+            className="col-span-6 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+          />
+          <input
+            value={settings.webdav?.username ?? ""}
+            onChange={(e) =>
+              setSettings({
+                ...settings,
+                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), username: e.target.value },
+              })
+            }
+            placeholder="账号"
+            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+          />
+          <input
+            type="password"
+            value={settings.webdav?.password ?? ""}
+            onChange={(e) =>
+              setSettings({
+                ...settings,
+                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), password: e.target.value },
+              })
+            }
+            placeholder="应用密码"
+            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+          />
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-zinc-500">
+          <span>同步范围：设置、自定义脱敏规则、网页搜索引擎、快捷片段、自定义脚本与置顶剪贴板（不含密码）</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              onClick={handleWebDavPush}
+              disabled={syncBusy}
+              className="flint-pressable flex items-center gap-1 rounded-lg bg-sky-500/18 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/28 disabled:opacity-45"
+            >
+              <CloudUpload className="h-3.5 w-3.5" /> 上传同步
+            </button>
+            <button
+              onClick={handleWebDavPull}
+              disabled={syncBusy}
+              className="flint-pressable flex items-center gap-1 rounded-lg bg-emerald-500/18 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/28 disabled:opacity-45"
+            >
+              <CloudDownload className="h-3.5 w-3.5" /> 拉取合并
+            </button>
+          </div>
         </div>
       </div>
 

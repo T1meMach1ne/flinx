@@ -19,6 +19,8 @@ tauri-plugin-autostart = "2"
 serde.workspace = true
 serde_json.workspace = true
 rfd.workspace = true
+reqwest.workspace = true
+base64.workspace = true
 flint-db = { path = "../crates/flint-db" }
 flint-clipboard = { path = "../crates/flint-clipboard" }
 flint-media = { path = "../crates/flint-media" }
