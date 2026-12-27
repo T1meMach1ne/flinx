@@ -1,0 +1,10 @@
+[package]
+name = "flint-db"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+chrono.workspace = true

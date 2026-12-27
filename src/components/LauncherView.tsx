@@ -1,0 +1,1437 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Calculator,
+  Clock,
+  Code2,
+  Copy,
+  CornerDownLeft,
+  Edit3,
+  ExternalLink,
+  File,
+  FileCode2,
+  Folder,
+  FolderGit2,
+  FolderInput,
+  FolderOpen,
+  Globe,
+  KeyRound,
+  MoreHorizontal,
+  Network,
+  Plus,
+  RefreshCw,
+  Shield,
+  Skull,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Wifi,
+} from "lucide-react";
+import type {
+  AppEntry,
+  FileEntry,
+  GitProject,
+  LauncherSearchResult,
+  PortInfo,
+  QuickUtilityResult,
+  Snippet,
+} from "../types/flint";
+
+interface LauncherViewProps {
+  query: string;
+  onSetQuery: (next: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type BuiltinCmd = {
+  id: string;
+  title: string;
+  subtitle: string;
+  keywords: string;
+  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "new_snippet" | "refresh";
+};
+
+const BUILTIN_COMMANDS: BuiltinCmd[] = [
+  {
+    id: "uuid",
+    title: "生成 UUID v4",
+    subtitle: "随机 128-bit 唯一标识并复制",
+    keywords: "uuid guid id 随机",
+    icon: "uuid",
+  },
+  {
+    id: "ts",
+    title: "当前 Unix 时间戳",
+    subtitle: "获取秒/毫秒时间戳并复制",
+    keywords: "timestamp ts now time 时间戳",
+    icon: "ts",
+  },
+  {
+    id: "pwd",
+    title: "生成 20 位强密码",
+    subtitle: "CSPRNG 随机密码并复制",
+    keywords: "password pwd pass 密码",
+    icon: "pwd",
+  },
+  {
+    id: "ip",
+    title: "查看本机局域网 IP",
+    subtitle: "获取当前活动网卡 IPv4 并复制",
+    keywords: "ip myip network 本机",
+    icon: "ip",
+  },
+  {
+    id: "ports",
+    title: "查看本地监听端口",
+    subtitle: "输入 :3000 可快速过滤并结束进程",
+    keywords: "port ports netstat 端口 进程 kill",
+    icon: "ports",
+  },
+  {
+    id: "new_snippet",
+    title: "新建快捷片段 / Prompt 模板",
+    subtitle: "支持 {{date}} {{uuid}} {{clipboard}} 变量",
+    keywords: "snippet template prompt 新建 片段",
+    icon: "new_snippet",
+  },
+  {
+    id: "refresh",
+    title: "刷新应用、文件与 Git 索引",
+    subtitle: "重新扫描开始菜单、桌面、注册表与全盘文件",
+    keywords: "refresh reload reindex 刷新 索引",
+    icon: "refresh",
+  },
+];
+
+type UnifiedItem =
+  | { kind: "utility"; id: string; section: string; score: number; data: QuickUtilityResult }
+  | { kind: "port"; id: string; section: string; score: number; data: PortInfo }
+  | { kind: "app"; id: string; section: string; score: number; data: AppEntry }
+  | { kind: "project"; id: string; section: string; score: number; data: GitProject }
+  | { kind: "file"; id: string; section: string; score: number; data: FileEntry }
+  | { kind: "snippet"; id: string; section: string; score: number; data: Snippet }
+  | { kind: "builtin"; id: string; section: string; score: number; data: BuiltinCmd }
+  | {
+      kind: "web";
+      id: string;
+      section: string;
+      score: number;
+      engineName: string;
+      query: string;
+      url: string;
+    };
+
+interface ContextAction {
+  id: string;
+  label: string;
+  shortcut?: string;
+  danger?: boolean;
+  icon: typeof Copy;
+  run: () => void | Promise<void>;
+}
+
+const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function HighlightedText({ text, indices }: { text: string; indices?: number[] }) {
+  if (!indices || indices.length === 0) {
+    return <>{text}</>;
+  }
+  const set = new Set(indices);
+  return (
+    <>
+      {Array.from(text).map((ch, i) =>
+        set.has(i) ? (
+          <span key={i} className="font-semibold text-amber-300">
+            {ch}
+          </span>
+        ) : (
+          <span key={i}>{ch}</span>
+        )
+      )}
+    </>
+  );
+}
+
+function appMonogram(name: string): string {
+  const words = name.trim().split(/[\s\-_]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  return name.trim().slice(0, 2).toUpperCase();
+}
+
+function monogramHue(name: string): string {
+  const palette = [
+    "from-amber-400/25 to-orange-500/20 text-amber-300 border-amber-500/30",
+    "from-sky-400/25 to-blue-500/20 text-sky-300 border-sky-500/30",
+    "from-emerald-400/25 to-teal-500/20 text-emerald-300 border-emerald-500/30",
+    "from-rose-400/25 to-pink-500/20 text-rose-300 border-rose-500/30",
+    "from-violet-400/25 to-indigo-500/20 text-violet-300 border-violet-500/30",
+  ];
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  return palette[Math.abs(hash) % palette.length];
+}
+
+function fileExtBadge(name: string): { label: string; color: string } | null {
+  const idx = name.lastIndexOf(".");
+  if (idx <= 0 || idx === name.length - 1) return null;
+  const ext = name.slice(idx + 1).toLowerCase();
+  if (["rs", "toml"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-orange-300 bg-orange-500/15 border-orange-500/30" };
+  if (["ts", "tsx", "js", "jsx"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-sky-300 bg-sky-500/15 border-sky-500/30" };
+  if (["json", "yaml", "yml", "xml"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-amber-300 bg-amber-500/15 border-amber-500/30" };
+  if (["md", "txt", "log"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-zinc-300 bg-white/8 border-white/15" };
+  if (["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-rose-300 bg-rose-500/15 border-rose-500/30" };
+  if (["png", "jpg", "jpeg", "webp", "svg", "gif"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-emerald-300 bg-emerald-500/15 border-emerald-500/30" };
+  if (["zip", "7z", "rar", "tar", "gz"].includes(ext))
+    return { label: ext.toUpperCase(), color: "text-violet-300 bg-violet-500/15 border-violet-500/30" };
+  if (ext.length <= 4)
+    return { label: ext.toUpperCase(), color: "text-zinc-400 bg-white/6 border-white/10" };
+  return null;
+}
+
+export default function LauncherView({ query, onSetQuery, onNotify }: LauncherViewProps) {
+  const [data, setData] = useState<LauncherSearchResult | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [showAllPorts, setShowAllPorts] = useState(false);
+  const [manualPorts, setManualPorts] = useState<PortInfo[]>([]);
+  const [showSnippetForm, setShowSnippetForm] = useState(false);
+  const [editingSnippetId, setEditingSnippetId] = useState<number | null>(null);
+  const [snipTitle, setSnipTitle] = useState("");
+  const [snipKeyword, setSnipKeyword] = useState("");
+  const [snipCategory, setSnipCategory] = useState("dev");
+  const [snipBody, setSnipBody] = useState("");
+  const [lastGenerated, setLastGenerated] = useState<QuickUtilityResult | null>(null);
+  const [menuState, setMenuState] = useState<{
+    item: UnifiedItem;
+    x: number;
+    y: number;
+    activeActionIdx: number;
+  } | null>(null);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+
+  const fetchLauncher = useCallback(async () => {
+    if (!isTauri()) {
+      setData({
+        utilities: [],
+        ports: [],
+        apps: [],
+        projects: [],
+        snippets: [],
+        files: [],
+      });
+      return;
+    }
+    try {
+      const res = await invoke<LauncherSearchResult>("launcher_query", { query });
+      setData(res);
+    } catch {
+      setData(null);
+    }
+  }, [query]);
+
+  useEffect(() => {
+    fetchLauncher();
+    setMenuState(null);
+    if (query.trim()) {
+      setLastGenerated(null);
+    }
+  }, [fetchLauncher, query]);
+
+  useEffect(() => {
+    if (!data?.indexing_files) return;
+    const timer = window.setInterval(() => {
+      fetchLauncher();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [data?.indexing_files, fetchLauncher]);
+
+  const loadManualPorts = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const ports = await invoke<PortInfo[]>("list_ports", { filter: null });
+      setManualPorts(ports);
+      setShowAllPorts(true);
+      onNotify(`已加载 ${ports.length} 个本地监听端口`);
+    } catch (e) {
+      onNotify(String(e));
+    }
+  }, [onNotify]);
+
+  const items: UnifiedItem[] = useMemo(() => {
+    const list: UnifiedItem[] = [];
+    const q = query.trim().toLowerCase();
+
+    if (lastGenerated && !q) {
+      list.push({
+        kind: "utility",
+        id: `gen-${lastGenerated.value}`,
+        section: "即时结果",
+        score: 9999,
+        data: lastGenerated,
+      });
+    }
+
+    if (data) {
+      if (data.web_match) {
+        list.push({
+          kind: "web",
+          id: `web-kw-${data.web_match.keyword}-${data.web_match.query}`,
+          section: "快捷网页搜索",
+          score: 9500,
+          engineName: data.web_match.engine_name,
+          query: data.web_match.query,
+          url: data.web_match.url,
+        });
+      }
+
+      for (let i = 0; i < data.utilities.length; i++) {
+        list.push({
+          kind: "utility",
+          id: `util-${i}-${data.utilities[i].value}`,
+          section: "即时计算与工具",
+          score: 9000 - i,
+          data: data.utilities[i],
+        });
+      }
+
+      const activePorts = data.ports.length > 0 ? data.ports : showAllPorts ? manualPorts : [];
+      for (const p of activePorts.slice(0, 15)) {
+        list.push({
+          kind: "port",
+          id: `port-${p.protocol}-${p.port}-${p.pid}`,
+          section: "本地监听端口",
+          score: 8000,
+          data: p,
+        });
+      }
+
+      if (q) {
+        const ranked: UnifiedItem[] = [];
+        for (const app of data.apps) {
+          ranked.push({
+            kind: "app",
+            id: `app-${app.path}`,
+            section: "最佳匹配",
+            score: app.score ?? 0,
+            data: app,
+          });
+        }
+        for (const proj of data.projects) {
+          ranked.push({
+            kind: "project",
+            id: `proj-${proj.path}`,
+            section: "最佳匹配",
+            score: proj.score ?? 0,
+            data: proj,
+          });
+        }
+        for (const f of data.files ?? []) {
+          ranked.push({
+            kind: "file",
+            id: `file-${f.path}`,
+            section: "最佳匹配",
+            score: f.score ?? 0,
+            data: f,
+          });
+        }
+        for (const s of data.snippets) {
+          ranked.push({
+            kind: "snippet",
+            id: `snip-${s.id}`,
+            section: "最佳匹配",
+            score: s.score ?? 0,
+            data: s,
+          });
+        }
+        ranked.sort((a, b) => b.score - a.score);
+        list.push(...ranked.slice(0, 18));
+      } else {
+        for (const app of data.apps) {
+          list.push({
+            kind: "app",
+            id: `app-${app.path}`,
+            section: "常用应用",
+            score: app.score ?? 0,
+            data: app,
+          });
+        }
+        for (const proj of data.projects) {
+          list.push({
+            kind: "project",
+            id: `proj-${proj.path}`,
+            section: "Git 工作区",
+            score: proj.score ?? 0,
+            data: proj,
+          });
+        }
+        for (const s of data.snippets) {
+          list.push({
+            kind: "snippet",
+            id: `snip-${s.id}`,
+            section: "快捷片段",
+            score: s.score ?? 0,
+            data: s,
+          });
+        }
+      }
+    }
+
+    const matchedBuiltins = BUILTIN_COMMANDS.filter(
+      (cmd) =>
+        !q ||
+        cmd.title.toLowerCase().includes(q) ||
+        cmd.keywords.toLowerCase().includes(q)
+    );
+    for (const cmd of matchedBuiltins.slice(0, q ? 3 : 5)) {
+      list.push({
+        kind: "builtin",
+        id: `builtin-${cmd.id}`,
+        section: "内置命令",
+        score: 100,
+        data: cmd,
+      });
+    }
+
+    if (q.length >= 2 && !q.startsWith("f ") && !/^[a-z]:/i.test(q) && !data?.web_match) {
+      const encoded = encodeURIComponent(query.trim());
+      list.push({
+        kind: "web",
+        id: `web-google-${q}`,
+        section: "网页搜索",
+        score: 10,
+        engineName: "Google",
+        query: query.trim(),
+        url: `https://www.google.com/search?q=${encoded}`,
+      });
+      list.push({
+        kind: "web",
+        id: `web-github-${q}`,
+        section: "网页搜索",
+        score: 9,
+        engineName: "GitHub",
+        query: query.trim(),
+        url: `https://github.com/search?q=${encoded}`,
+      });
+    }
+
+    return list;
+  }, [data, query, showAllPorts, manualPorts, lastGenerated]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query, showAllPorts]);
+
+  useEffect(() => {
+    const el = itemRefs.current[selectedIdx];
+    if (el) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [selectedIdx]);
+
+  const copyValue = useCallback(
+    async (val: string, label?: string) => {
+      try {
+        if (isTauri()) {
+          await invoke("copy_text", { text: val, redact: false, autoPaste: false });
+        } else {
+          await navigator.clipboard?.writeText(val);
+        }
+        onNotify(`已复制${label ? ` ${label}` : ""}: ${val.slice(0, 42)}`);
+      } catch (e) {
+        onNotify(String(e));
+      }
+    },
+    [onNotify]
+  );
+
+  const executeItem = useCallback(
+    async (item: UnifiedItem, secondary = false) => {
+      const qOpt = query.trim() || null;
+      try {
+        switch (item.kind) {
+          case "utility":
+            await copyValue(item.data.value, item.data.label);
+            break;
+          case "port":
+            if (secondary) {
+              await copyValue(String(item.data.pid), "PID");
+            } else {
+              const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
+              onNotify(msg);
+              fetchLauncher();
+              if (showAllPorts) loadManualPorts();
+            }
+            break;
+          case "project": {
+            const tool = secondary ? "terminal" : "vscode";
+            await invoke("open_git_project", { path: item.data.path, tool, query: qOpt });
+            onNotify(`正在用 ${tool === "vscode" ? "VS Code" : "终端"} 打开 ${item.data.name}`);
+            break;
+          }
+          case "app":
+            await invoke("launch_app", { path: item.data.path, query: qOpt });
+            onNotify(`正在启动 ${item.data.name}`);
+            break;
+          case "file":
+            await invoke("open_file_entry", {
+              path: item.data.path,
+              reveal: secondary,
+              query: qOpt,
+            });
+            onNotify(secondary ? `已定位 ${item.data.name}` : `正在打开 ${item.data.name}`);
+            break;
+          case "snippet":
+            await invoke("paste_snippet", { id: item.data.id, autoPaste: !secondary });
+            onNotify(
+              secondary
+                ? `已复制片段「${item.data.title}」`
+                : `已展开并粘贴「${item.data.title}」`
+            );
+            break;
+          case "builtin": {
+            const id = item.data.id;
+            if (id === "uuid") {
+              const res = await invoke<QuickUtilityResult>("generate_uuid");
+              setLastGenerated(res);
+              await copyValue(res.value, "UUID");
+            } else if (id === "ts") {
+              const res = await invoke<QuickUtilityResult>("current_timestamp");
+              setLastGenerated(res);
+              await copyValue(res.value, "时间戳");
+            } else if (id === "pwd") {
+              const res = await invoke<QuickUtilityResult>("generate_strong_password", {
+                length: 20,
+              });
+              setLastGenerated(res);
+              await copyValue(res.value, "强密码");
+            } else if (id === "ip") {
+              const res = await invoke<QuickUtilityResult>("get_local_ip");
+              setLastGenerated(res);
+              await copyValue(res.value, "本机 IP");
+            } else if (id === "ports") {
+              if (showAllPorts) setShowAllPorts(false);
+              else await loadManualPorts();
+            } else if (id === "new_snippet") {
+              setEditingSnippetId(null);
+              setSnipTitle("");
+              setSnipKeyword("");
+              setSnipCategory("dev");
+              setSnipBody("");
+              setShowSnippetForm(true);
+            } else if (id === "refresh") {
+              const [appsCount, projCount] = await invoke<[number, number]>(
+                "refresh_launcher_index"
+              );
+              onNotify(`索引已刷新：${appsCount} 应用 · ${projCount} Git 仓库，后台正在更新全盘文件`);
+              fetchLauncher();
+            }
+            break;
+          }
+          case "web": {
+            await invoke("open_url", { url: item.url });
+            onNotify(`已在 ${item.engineName} 搜索「${item.query}」`);
+            break;
+          }
+        }
+      } catch (e) {
+        onNotify(`执行失败: ${String(e)}`);
+      }
+    },
+    [copyValue, fetchLauncher, loadManualPorts, onNotify, query, showAllPorts]
+  );
+
+  // Build Listary-style Right-Click / Ctrl+K Context Actions for any item
+  const getActionsForItem = useCallback(
+    (item: UnifiedItem): ContextAction[] => {
+      switch (item.kind) {
+        case "file": {
+          const actions: ContextAction[] = [
+            {
+              id: "open",
+              label: item.data.is_dir ? "打开文件夹" : "打开文件",
+              shortcut: "Enter",
+              icon: ExternalLink,
+              run: () => executeItem(item, false),
+            },
+          ];
+          if (item.data.is_dir) {
+            actions.push({
+              id: "drill",
+              label: "在 Flint 内浏览此目录",
+              shortcut: "→",
+              icon: FolderInput,
+              run: () => {
+                const p = item.data.path.endsWith("\\") ? item.data.path : `${item.data.path}\\`;
+                onSetQuery(p);
+              },
+            });
+          }
+          actions.push(
+            {
+              id: "reveal",
+              label: "打开所在文件夹并选中",
+              shortcut: "Shift+Enter",
+              icon: FolderOpen,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "vscode",
+              label: "用 VS Code 打开",
+              icon: Code2,
+              run: async () => {
+                await invoke("open_in_vscode", { path: item.data.path });
+                onNotify(`正在用 VS Code 打开 ${item.data.name}`);
+              },
+            },
+            {
+              id: "terminal",
+              label: "在此处打开终端",
+              icon: Terminal,
+              run: async () => {
+                await invoke("open_in_terminal", { path: item.data.path });
+                onNotify(`已在终端打开所在目录`);
+              },
+            },
+            {
+              id: "copy_path",
+              label: "复制完整路径",
+              shortcut: "Ctrl+Shift+C",
+              icon: Copy,
+              run: () => copyValue(item.data.path, "路径"),
+            },
+            {
+              id: "copy_name",
+              label: "复制文件名",
+              icon: Copy,
+              run: () => copyValue(item.data.name, "文件名"),
+            }
+          );
+          return actions;
+        }
+
+        case "app": {
+          const actions: ContextAction[] = [
+            {
+              id: "launch",
+              label: "启动应用",
+              shortcut: "Enter",
+              icon: ExternalLink,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "admin",
+              label: "以管理员身份运行",
+              icon: Shield,
+              run: async () => {
+                await invoke("launch_app_as_admin", { path: item.data.path });
+                onNotify(`正在以管理员身份启动 ${item.data.name}`);
+              },
+            },
+          ];
+          if (!item.data.path.startsWith("ms-")) {
+            actions.push({
+              id: "reveal",
+              label: "打开文件所在位置",
+              icon: FolderOpen,
+              run: async () => {
+                await invoke("reveal_in_explorer", { path: item.data.path });
+              },
+            });
+          }
+          actions.push({
+            id: "copy_path",
+            label: "复制路径",
+            shortcut: "Ctrl+Shift+C",
+            icon: Copy,
+            run: () => copyValue(item.data.path, "路径"),
+          });
+          return actions;
+        }
+
+        case "project":
+          return [
+            {
+              id: "vscode",
+              label: "用 VS Code 打开",
+              shortcut: "Enter",
+              icon: Code2,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "cursor",
+              label: "用 Cursor 打开",
+              icon: Code2,
+              run: async () => {
+                await invoke("open_git_project", {
+                  path: item.data.path,
+                  tool: "cursor",
+                  query: query.trim() || null,
+                });
+                onNotify(`正在用 Cursor 打开 ${item.data.name}`);
+              },
+            },
+            {
+              id: "terminal",
+              label: "在终端打开",
+              shortcut: "Shift+Enter",
+              icon: Terminal,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "explorer",
+              label: "在资源管理器打开",
+              icon: FolderOpen,
+              run: async () => {
+                await invoke("open_git_project", {
+                  path: item.data.path,
+                  tool: "explorer",
+                  query: query.trim() || null,
+                });
+              },
+            },
+            {
+              id: "drill",
+              label: "在 Flint 内浏览文件",
+              icon: FolderInput,
+              run: () => onSetQuery(`${item.data.path}\\`),
+            },
+            {
+              id: "copy_path",
+              label: "复制项目路径",
+              shortcut: "Ctrl+Shift+C",
+              icon: Copy,
+              run: () => copyValue(item.data.path, "项目路径"),
+            },
+          ];
+
+        case "snippet":
+          return [
+            {
+              id: "paste",
+              label: "展开变量并粘贴",
+              shortcut: "Enter",
+              icon: CornerDownLeft,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "copy",
+              label: "仅展开并复制",
+              shortcut: "Shift+Enter",
+              icon: Copy,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "edit",
+              label: "编辑片段",
+              icon: Edit3,
+              run: () => {
+                setEditingSnippetId(item.data.id);
+                setSnipTitle(item.data.title);
+                setSnipKeyword(item.data.keyword ?? "");
+                setSnipCategory(item.data.category);
+                setSnipBody(item.data.body);
+                setShowSnippetForm(true);
+              },
+            },
+            {
+              id: "delete",
+              label: "删除片段",
+              danger: true,
+              icon: Trash2,
+              run: async () => {
+                await invoke("delete_snippet", { id: item.data.id });
+                onNotify(`已删除片段「${item.data.title}」`);
+                fetchLauncher();
+              },
+            },
+          ];
+
+        case "port":
+          return [
+            {
+              id: "kill",
+              label: `结束进程 ${item.data.process_name}`,
+              shortcut: "Enter",
+              danger: true,
+              icon: Skull,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "copy_pid",
+              label: `复制 PID (${item.data.pid})`,
+              shortcut: "Shift+Enter",
+              icon: Copy,
+              run: () => copyValue(String(item.data.pid), "PID"),
+            },
+            {
+              id: "copy_port",
+              label: `复制端口号 (${item.data.port})`,
+              icon: Copy,
+              run: () => copyValue(String(item.data.port), "端口"),
+            },
+          ];
+
+        case "utility":
+          return [
+            {
+              id: "copy",
+              label: "复制计算/工具结果",
+              shortcut: "Enter",
+              icon: Copy,
+              run: () => executeItem(item, false),
+            },
+          ];
+
+        default:
+          return [
+            {
+              id: "run",
+              label: "执行",
+              shortcut: "Enter",
+              icon: CornerDownLeft,
+              run: () => executeItem(item, false),
+            },
+          ];
+      }
+    },
+    [copyValue, executeItem, fetchLauncher, onNotify, onSetQuery, query]
+  );
+
+  const openContextMenu = useCallback(
+    (item: UnifiedItem, clientX?: number, clientY?: number) => {
+      const menuWidth = 230;
+      const actionsCount = getActionsForItem(item).length;
+      const menuHeight = actionsCount * 34 + 16;
+      const winW = window.innerWidth;
+      const winH = window.innerHeight;
+      const rawX = clientX ?? winW - menuWidth - 20;
+      const rawY = clientY ?? winH - menuHeight - 64;
+      const x = Math.max(12, Math.min(rawX, winW - menuWidth - 12));
+      const y = Math.max(12, Math.min(rawY, winH - menuHeight - 12));
+      setMenuState({ item, x, y, activeActionIdx: 0 });
+    },
+    [getActionsForItem]
+  );
+
+  const menuActions = useMemo(
+    () => (menuState ? getActionsForItem(menuState.item) : []),
+    [menuState, getActionsForItem]
+  );
+
+  // Keyboard navigation for BOTH Context Menu and Main List
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showSnippetForm) return;
+
+      // Context menu keyboard handling
+      if (menuState && menuActions.length > 0) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuState(null);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMenuState((prev) =>
+            prev
+              ? { ...prev, activeActionIdx: (prev.activeActionIdx + 1) % menuActions.length }
+              : null
+          );
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMenuState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activeActionIdx:
+                    (prev.activeActionIdx - 1 + menuActions.length) % menuActions.length,
+                }
+              : null
+          );
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const act = menuActions[menuState.activeActionIdx];
+          setMenuState(null);
+          if (act) act.run();
+        }
+        return;
+      }
+
+      if (items.length === 0) return;
+
+      // Ctrl+K opens Listary/Raycast Action Menu for current selected item
+      if (e.ctrlKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const active = items[selectedIdx];
+        if (active) openContextMenu(active);
+        return;
+      }
+
+      // Ctrl+Shift+C copies path of active file / app / project
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+        const active = items[selectedIdx];
+        if (active && (active.kind === "file" || active.kind === "app" || active.kind === "project")) {
+          e.preventDefault();
+          copyValue(active.data.path, "路径");
+        }
+        return;
+      }
+
+      // Alt+1..9 instant execution
+      if (e.altKey && e.key >= "1" && e.key <= "9") {
+        const target = items[Number(e.key) - 1];
+        if (target) {
+          e.preventDefault();
+          executeItem(target, e.shiftKey);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i + 1) % items.length);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i - 1 + items.length) % items.length);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setSelectedIdx(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setSelectedIdx(items.length - 1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const active = items[selectedIdx];
+        if (active) {
+          executeItem(active, e.shiftKey);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    items,
+    selectedIdx,
+    executeItem,
+    showSnippetForm,
+    menuState,
+    menuActions,
+    openContextMenu,
+    copyValue,
+  ]);
+
+  const handleSaveSnippet = async () => {
+    if (!snipTitle.trim() || !snipBody.trim()) {
+      onNotify("请填写片段标题和正文");
+      return;
+    }
+    try {
+      await invoke("upsert_snippet", {
+        input: {
+          id: editingSnippetId,
+          title: snipTitle.trim(),
+          keyword: snipKeyword.trim() || null,
+          body: snipBody,
+          category: snipCategory.trim() || "dev",
+        },
+      });
+      setEditingSnippetId(null);
+      setSnipTitle("");
+      setSnipKeyword("");
+      setSnipBody("");
+      setShowSnippetForm(false);
+      onNotify(editingSnippetId ? "快捷片段已更新" : "快捷片段已保存");
+      fetchLauncher();
+    } catch (e) {
+      onNotify(String(e));
+    }
+  };
+
+  const activeItem = items[selectedIdx] ?? null;
+
+  const actionHint = useMemo(() => {
+    if (!activeItem) return { primary: "Enter 执行", secondary: null as string | null };
+    switch (activeItem.kind) {
+      case "utility":
+        return { primary: "↵ 复制结果", secondary: null };
+      case "port":
+        return { primary: "↵ 结束进程", secondary: "⇧↵ 复制 PID" };
+      case "project":
+        return { primary: "↵ VS Code", secondary: "⇧↵ 终端" };
+      case "app":
+        return { primary: "↵ 启动应用", secondary: null };
+      case "file":
+        return { primary: "↵ 打开", secondary: "⇧↵ 定位文件夹" };
+      case "snippet":
+        return { primary: "↵ 展开粘贴", secondary: "⇧↵ 仅复制" };
+      case "builtin":
+        return { primary: "↵ 执行命令", secondary: null };
+      case "web":
+        return { primary: "↵ 浏览器打开", secondary: null };
+    }
+  }, [activeItem]);
+
+  let lastSection = "";
+
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      onClick={() => {
+        if (menuState) setMenuState(null);
+      }}
+    >
+      {/* Inline Snippet Creation / Edit Drawer */}
+      {showSnippetForm && (
+        <div className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium text-amber-200">
+            <span>
+              {editingSnippetId ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;uuid&#125;&#125; · &#123;&#123;clipboard&#125;&#125;）
+            </span>
+            <button
+              onClick={() => {
+                setShowSnippetForm(false);
+                setEditingSnippetId(null);
+              }}
+              className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+            >
+              取消
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              value={snipTitle}
+              onChange={(e) => setSnipTitle(e.target.value)}
+              placeholder="标题，如 PR 描述模板"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
+            />
+            <input
+              value={snipKeyword}
+              onChange={(e) => setSnipKeyword(e.target.value)}
+              placeholder="触发词（可选），如 pr"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
+            />
+            <input
+              value={snipCategory}
+              onChange={(e) => setSnipCategory(e.target.value)}
+              placeholder="分类，如 ai / git"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
+            />
+          </div>
+          <textarea
+            value={snipBody}
+            onChange={(e) => setSnipBody(e.target.value)}
+            rows={2}
+            placeholder="输入片段正文..."
+            className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
+          />
+          <div className="flex justify-end">
+            <button
+              onClick={handleSaveSnippet}
+              className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+            >
+              {editingSnippetId ? "更新片段" : "保存片段"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Listary-style Command List */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-0.5">
+        {items.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
+            <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
+            <span>未找到匹配结果</span>
+          </div>
+        ) : (
+          items.map((item, idx) => {
+            const isSelected = idx === selectedIdx;
+            const showHeader = item.section !== lastSection;
+            lastSection = item.section;
+
+            if (item.kind === "utility") {
+              const colorMatch = item.data.label.match(/#[0-9A-Fa-f]{6}/);
+              return (
+                <div key={item.id}>
+                  {showHeader && (
+                    <div className="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
+                      {item.section}
+                    </div>
+                  )}
+                  <div
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => executeItem(item, false)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSelectedIdx(idx);
+                      openContextMenu(item, e.clientX, e.clientY);
+                    }}
+                    className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition ${
+                      isSelected
+                        ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/10 to-transparent shadow-[0_0_24px_-8px_rgba(245,158,11,0.45)]"
+                        : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {colorMatch ? (
+                        <div
+                          className="h-9 w-9 shrink-0 rounded-lg border border-white/20 shadow-inner"
+                          style={{ backgroundColor: colorMatch[0] }}
+                        />
+                      ) : (
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-400/30 bg-amber-500/15 text-amber-300">
+                          <Calculator className="h-4 w-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-amber-300/80">{item.data.label}</div>
+                        <div className="truncate font-mono text-lg font-semibold tracking-tight text-zinc-50">
+                          {item.data.value}
+                        </div>
+                        {item.data.subtitle && (
+                          <div className="text-[11px] text-zinc-400">{item.data.subtitle}</div>
+                        )}
+                      </div>
+                    </div>
+                    <kbd className="flex shrink-0 items-center gap-1 rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200">
+                      <CornerDownLeft className="h-3 w-3" /> 复制
+                    </kbd>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={item.id}>
+                {showHeader && (
+                  <div className="px-2 pb-1 pt-2.5 first:pt-1 text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
+                    {item.section}
+                  </div>
+                )}
+                <div
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onClick={() => executeItem(item, false)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSelectedIdx(idx);
+                    openContextMenu(item, e.clientX, e.clientY);
+                  }}
+                  className={`group flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 transition ${
+                    isSelected
+                      ? "bg-white/[0.09] ring-1 ring-amber-400/35 shadow-sm"
+                      : "hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    {item.kind === "app" && (
+                      <>
+                        {item.data.icon_data_url ? (
+                          <img
+                            src={item.data.icon_data_url}
+                            alt=""
+                            className="h-7 w-7 shrink-0 rounded-md object-contain"
+                          />
+                        ) : (
+                          <div
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br text-[11px] font-bold tracking-tight ${monogramHue(
+                              item.data.name
+                            )}`}
+                          >
+                            {appMonogram(item.data.name)}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.name}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-[10px] text-zinc-400">
+                              {item.data.category === "system" ? "系统" : "应用"}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "project" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-500/25 bg-sky-500/12 text-sky-300">
+                          <FolderGit2 className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.name}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-sky-500/12 px-1.5 py-0.2 text-[10px] text-sky-300">
+                              Git
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "file" && (
+                      <>
+                        {item.data.is_dir ? (
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12 text-amber-300">
+                            <Folder className="h-3.5 w-3.5" />
+                          </div>
+                        ) : (
+                          (() => {
+                            const badge = fileExtBadge(item.data.name);
+                            return badge ? (
+                              <div
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-[9px] font-bold ${badge.color}`}
+                              >
+                                {badge.label.slice(0, 3)}
+                              </div>
+                            ) : (
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
+                                <File className="h-3.5 w-3.5" />
+                              </div>
+                            );
+                          })()
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.name}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-[10px] text-zinc-400">
+                              {item.data.is_dir ? "文件夹" : "文件"}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "snippet" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12 text-amber-300">
+                          <FileCode2 className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            {item.data.keyword && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
+                                {item.data.keyword}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">
+                            {item.data.body.replace(/\s+/g, " ")}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "port" && (
+                      <>
+                        <div className="flex h-7 w-14 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/12 font-mono text-[11px] font-semibold text-emerald-300">
+                          :{item.data.port}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              {item.data.process_name}
+                            </span>
+                            <span className="font-mono text-[11px] text-zinc-500">
+                              {item.data.protocol} · PID {item.data.pid} · {item.data.memory_mb} MB
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "builtin" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
+                          {item.data.icon === "uuid" && <KeyRound className="h-3.5 w-3.5 text-amber-300" />}
+                          {item.data.icon === "ts" && <Clock className="h-3.5 w-3.5 text-sky-300" />}
+                          {item.data.icon === "pwd" && <Sparkles className="h-3.5 w-3.5 text-emerald-300" />}
+                          {item.data.icon === "ip" && <Wifi className="h-3.5 w-3.5 text-violet-300" />}
+                          {item.data.icon === "ports" && <Network className="h-3.5 w-3.5 text-emerald-300" />}
+                          {item.data.icon === "new_snippet" && <Plus className="h-3.5 w-3.5 text-amber-300" />}
+                          {item.data.icon === "refresh" && <RefreshCw className="h-3.5 w-3.5 text-zinc-300" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              {item.data.title}
+                            </span>
+                            <span className="truncate text-[11px] text-zinc-500">
+                              {item.data.subtitle}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "web" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
+                          <Globe className="h-3.5 w-3.5 text-sky-300" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[13px] text-zinc-200">
+                            在 {item.engineName} 搜索{" "}
+                            <span className="font-medium text-amber-300">“{item.query}”</span>
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Right quick actions + more menu trigger + Alt+1..9 */}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {item.kind === "port" && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          executeItem(item, false);
+                        }}
+                        className="flex items-center gap-1 rounded-md bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-300 hover:bg-red-500/30"
+                      >
+                        <Skull className="h-3 w-3" /> 结束
+                      </button>
+                    )}
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedIdx(idx);
+                        openContextMenu(item, e.clientX, e.clientY);
+                      }}
+                      title="更多操作 (右键 / Ctrl+K)"
+                      className={`rounded-md p-1 text-zinc-400 transition hover:bg-white/12 hover:text-zinc-100 ${
+                        isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                      }`}
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
+
+                    {idx < 9 && item.kind !== "port" && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          isSelected
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-white/5 text-zinc-500"
+                        }`}
+                      >
+                        Alt+{idx + 1}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Floating Right-Click / Ctrl+K Context Action Menu */}
+      {menuState && menuActions.length > 0 && (
+        <div
+          style={{ left: menuState.x, top: menuState.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-[230px] overflow-hidden rounded-xl border border-white/15 bg-zinc-900/98 p-1.5 shadow-[0_18px_50px_-8px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+        >
+          {menuActions.map((act, idx) => {
+            const Icon = act.icon;
+            const active = idx === menuState.activeActionIdx;
+            return (
+              <button
+                key={act.id}
+                onMouseEnter={() =>
+                  setMenuState((prev) => (prev ? { ...prev, activeActionIdx: idx } : null))
+                }
+                onClick={() => {
+                  setMenuState(null);
+                  act.run();
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                  active
+                    ? act.danger
+                      ? "bg-red-500/20 text-red-200"
+                      : "bg-amber-500/18 text-amber-100"
+                    : act.danger
+                    ? "text-red-300/90 hover:bg-red-500/15"
+                    : "text-zinc-200 hover:bg-white/8"
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  <span className="truncate">{act.label}</span>
+                </span>
+                {act.shortcut && (
+                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                    {act.shortcut}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Contextual Action Bar */}
+      <div className="flex items-center justify-between border-t border-white/8 bg-white/[0.02] px-4 py-1.5 text-[11px] text-zinc-400">
+        <div className="flex items-center gap-2">
+          <span className="font-medium text-amber-300/90">{actionHint.primary}</span>
+          {actionHint.secondary && (
+            <>
+              <span className="text-zinc-600">·</span>
+              <span className="text-zinc-300">{actionHint.secondary}</span>
+            </>
+          )}
+          <span className="text-zinc-600">·</span>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeItem) openContextMenu(activeItem);
+            }}
+            className="text-zinc-300 hover:text-amber-200"
+          >
+            右键 / Ctrl+K 更多操作
+          </button>
+        </div>
+        <div className="text-[10px] text-zinc-500">
+          {data?.indexing_files
+            ? `正在索引本地文件 (${(data.indexed_files ?? 0).toLocaleString()})...`
+            : `本地文件 ${(data?.indexed_files ?? 0).toLocaleString()} · f 仅搜文件 · D:\\ 浏览目录`}
+        </div>
+      </div>
+    </div>
+  );
+}

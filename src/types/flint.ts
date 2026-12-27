@@ -1,0 +1,230 @@
+export type FlintMode = "launcher" | "clipboard" | "media" | "settings";
+
+export interface DbStats {
+  clipboard_count: number;
+  snippet_count: number;
+  db_path: string;
+}
+
+export interface MediaCapabilities {
+  pure_rust_image: boolean;
+  native_ocr_supported: boolean;
+}
+
+export interface ShortcutConfig {
+  launcher: string;
+  clipboard: string;
+  media: string;
+}
+
+export interface WebSearchEngine {
+  keyword: string;
+  name: string;
+  url_template: string;
+}
+
+export interface WebSearchMatch {
+  engine_name: string;
+  keyword: string;
+  query: string;
+  url: string;
+}
+
+export interface AppStatus {
+  version: string;
+  db: DbStats;
+  media: MediaCapabilities;
+  portable_mode: boolean;
+  autostart_enabled: boolean;
+  indexed_apps: number;
+  indexed_projects: number;
+  indexed_files?: number;
+  indexing_files?: boolean;
+  shortcut_conflicts?: string[];
+  theme?: "dark" | "light" | "system";
+  privacy_mask?: boolean;
+  shortcuts?: ShortcutConfig;
+}
+
+export interface CustomRedactRule {
+  name: string;
+  pattern: string;
+  replacement: string;
+}
+
+export interface FlintSettings {
+  max_history: number;
+  ignored_apps: string[];
+  workspace_roots: string[];
+  custom_redact_rules: CustomRedactRule[];
+  autostart: boolean;
+  portable_mode: boolean;
+  shortcuts: ShortcutConfig;
+  theme: "dark" | "light" | "system";
+  privacy_mask: boolean;
+  web_search_engines: WebSearchEngine[];
+}
+
+export interface SaveSettingsResponse {
+  settings: FlintSettings;
+  shortcut_conflicts: string[];
+}
+
+export interface ScreenshotOcrResponse {
+  image: ImageMetadata;
+  ocr: OcrResult;
+}
+
+export interface ClipboardItem {
+  id: number;
+  kind: "text" | "code" | "image" | "file";
+  content: string;
+  preview: string;
+  content_hash: string;
+  source_app: string | null;
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RedactResult {
+  redacted: string;
+  hit_count: number;
+  matched_rules: string[];
+}
+
+export type TransformAction =
+  | "json_pretty"
+  | "json_minify"
+  | "base64_encode"
+  | "base64_decode"
+  | "url_encode"
+  | "url_decode"
+  | "timestamp_to_date"
+  | "date_to_timestamp"
+  | "trim_lines"
+  | "uppercase"
+  | "lowercase"
+  | "sha256";
+
+export interface TransformOption {
+  action: TransformAction;
+  label: string;
+  recommended: boolean;
+}
+
+export interface QuickUtilityResult {
+  label: string;
+  value: string;
+  subtitle?: string | null;
+}
+
+export interface PortInfo {
+  port: number;
+  protocol: string;
+  local_addr: string;
+  pid: number;
+  process_name: string;
+  memory_mb: number;
+}
+
+export interface AppEntry {
+  name: string;
+  path: string;
+  category: string;
+  aliases?: string;
+  icon_data_url?: string | null;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface GitProject {
+  name: string;
+  path: string;
+  parent: string;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  parent: string;
+  is_dir: boolean;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface Snippet {
+  id: number;
+  title: string;
+  keyword: string | null;
+  body: string;
+  category: string;
+  usage_count: number;
+  created_at: number;
+  updated_at: number;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface UpsertSnippetInput {
+  id: number | null;
+  title: string;
+  keyword: string | null;
+  body: string;
+  category: string;
+}
+
+export interface LauncherSearchResult {
+  utilities: QuickUtilityResult[];
+  ports: PortInfo[];
+  snippets: Snippet[];
+  apps: AppEntry[];
+  projects: GitProject[];
+  files: FileEntry[];
+  web_match?: WebSearchMatch | null;
+  indexed_files?: number;
+  indexing_files?: boolean;
+}
+
+export type MediaAction =
+  | "compress"
+  | "convert_webp"
+  | "convert_png"
+  | "convert_jpeg"
+  | "strip_exif";
+
+export interface ImageMetadata {
+  path: string;
+  file_name: string;
+  width: number;
+  height: number;
+  format: string;
+  size_bytes: number;
+  preview_data_url: string;
+}
+
+export interface MediaProcessRequest {
+  input_path: string;
+  action: MediaAction;
+  quality: number | null;
+  max_dimension: number | null;
+}
+
+export interface MediaProcessResult {
+  input_path: string;
+  output_path: string;
+  original_bytes: number;
+  output_bytes: number;
+  saved_percent: number;
+  width: number;
+  height: number;
+  format: string;
+}
+
+export interface OcrResult {
+  text: string;
+  line_count: number;
+  language: string;
+}
