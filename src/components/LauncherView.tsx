@@ -260,6 +260,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     activeActionIdx: number;
   } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const querySeqRef = useRef(0);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -269,6 +270,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   }, []);
 
   const fetchLauncher = useCallback(async () => {
+    const seq = ++querySeqRef.current;
     if (!isTauri()) {
       setData({
         utilities: [],
@@ -286,9 +288,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     }
     try {
       const res = await invoke<LauncherSearchResult>("launcher_query", { query });
-      setData(res);
+      if (querySeqRef.current === seq) {
+        setData(res);
+      }
     } catch {
-      setData(null);
+      if (querySeqRef.current === seq) {
+        setData(null);
+      }
     }
   }, [query]);
 
@@ -659,6 +665,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               await invoke("open_ide_workspace", {
                 path: item.data.path,
                 ide: item.data.ide,
+                ideLabel: item.data.ide_label,
                 query: qOpt,
               });
               onNotify(`正在用 ${item.data.ide_label} 打开 ${item.data.name}`);
@@ -1270,7 +1277,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSnippetForm || showScriptForm) return;
+      if (showSnippetForm || showScriptForm) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowSnippetForm(false);
+          setEditingSnippetId(null);
+          setShowScriptForm(false);
+          setEditingScriptId(null);
+        }
+        return;
+      }
 
       if (menuState && menuActions.length > 0) {
         if (e.key === "Escape") {

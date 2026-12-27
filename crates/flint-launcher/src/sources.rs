@@ -277,29 +277,77 @@ fn percent_decode_utf8(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub fn open_ide_project(path: &str, ide: &str) -> Result<(), LauncherError> {
+pub fn open_ide_project(
+    path: &str,
+    ide: &str,
+    ide_label: Option<&str>,
+) -> Result<(), LauncherError> {
     match ide {
         "vscode" => crate::open_project_with(path, "vscode"),
         "cursor" => crate::open_project_with(path, "cursor"),
         "jetbrains" => {
             #[cfg(windows)]
             {
-                // Try JetBrains CLI launchers if available, else open in Explorer
-                for bin in ["idea64.exe", "idea", "webstorm", "pycharm", "goland", "rustrover"] {
-                    if Command::new("cmd")
-                        .args(["/C", "where", bin])
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+                // Prioritize the exact JetBrains IDE matching the project's source product
+                let label_lower = ide_label.unwrap_or("").to_lowercase();
+                let mut candidates: Vec<&str> = Vec::new();
+                if label_lower.contains("webstorm") {
+                    candidates.extend(["webstorm64.exe", "webstorm"]);
+                } else if label_lower.contains("pycharm") {
+                    candidates.extend(["pycharm64.exe", "pycharm"]);
+                } else if label_lower.contains("goland") {
+                    candidates.extend(["goland64.exe", "goland"]);
+                } else if label_lower.contains("rustrover") {
+                    candidates.extend(["rustrover64.exe", "rustrover"]);
+                } else if label_lower.contains("clion") {
+                    candidates.extend(["clion64.exe", "clion"]);
+                } else if label_lower.contains("rider") {
+                    candidates.extend(["rider64.exe", "rider"]);
+                } else if label_lower.contains("datagrip") {
+                    candidates.extend(["datagrip64.exe", "datagrip"]);
+                }
+                for fallback in [
+                    "idea64.exe",
+                    "idea",
+                    "webstorm64.exe",
+                    "webstorm",
+                    "pycharm64.exe",
+                    "pycharm",
+                    "goland64.exe",
+                    "goland",
+                    "rustrover64.exe",
+                    "rustrover",
+                ] {
+                    if !candidates.contains(&fallback) {
+                        candidates.push(fallback);
+                    }
+                }
+
+                for bin in candidates {
+                    let found = Command::new("where")
+                        .arg(bin)
+                        .creation_flags(CREATE_NO_WINDOW)
                         .output()
                         .map(|o| o.status.success())
-                        .unwrap_or(false)
-                    {
-                        Command::new("cmd").args(["/C", bin, path]).spawn()?;
+                        .unwrap_or(false);
+                    if found {
+                        Command::new("cmd")
+                            .args(["/C", bin, path])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn()?;
                         return Ok(());
                     }
                 }
                 crate::launch_path(path)
             }
             #[cfg(not(windows))]
-            crate::launch_path(path)
+            {
+                let _ = ide_label;
+                crate::launch_path(path)
+            }
         }
         _ => crate::open_project_with(path, "vscode"),
     }

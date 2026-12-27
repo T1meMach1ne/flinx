@@ -154,12 +154,11 @@ pub fn parse_timer_query(query: &str) -> Option<ParsedTimerSpec> {
         });
     }
 
-    let rest = lower
-        .strip_prefix("timer ")
-        .or_else(|| lower.strip_prefix("countdown "))
+    let rest_orig = strip_ascii_prefix(trimmed, "timer ")
+        .or_else(|| strip_ascii_prefix(trimmed, "countdown "))
         .or_else(|| trimmed.strip_prefix("倒计时 "))
-        .or_else(|| trimmed.strip_prefix("计时 "))?;
-    let rest_orig = trimmed[trimmed.len() - rest.len()..].trim();
+        .or_else(|| trimmed.strip_prefix("计时 "))?
+        .trim();
     let mut parts = rest_orig.splitn(2, char::is_whitespace);
     let dur_tok = parts.next()?.trim().to_lowercase();
     let label = parts
@@ -195,6 +194,17 @@ pub fn parse_timer_query(query: &str) -> Option<ParsedTimerSpec> {
         label,
         display,
     })
+}
+
+/// Case-insensitive ASCII prefix stripping that slices `s` directly (zero UTF-8 panic risk).
+fn strip_ascii_prefix<'a>(s: &'a str, ascii_prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    let pb = ascii_prefix.as_bytes();
+    if bytes.len() >= pb.len() && bytes[..pb.len()].eq_ignore_ascii_case(pb) {
+        Some(&s[pb.len()..])
+    } else {
+        None
+    }
 }
 
 pub fn execute_system_command(cmd_id: &str) -> Result<String, LauncherError> {
@@ -743,9 +753,6 @@ pub fn list_open_explorer_folders() -> Vec<String> {
 pub fn jump_file_dialog_to_path(dialog_hwnd_raw: isize, raw_path: &str) -> Result<String, LauncherError> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_RETURN,
-    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetDlgItem, SendMessageW, SetForegroundWindow,
         WM_COMMAND, WM_SETTEXT,
@@ -814,38 +821,10 @@ pub fn jump_file_dialog_to_path(dialog_hwnd_raw: isize, raw_path: &str) -> Resul
 
         let wide: Vec<u16> = dir_str.encode_utf16().chain(std::iter::once(0)).collect();
         SendMessageW(edit, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::thread::sleep(std::time::Duration::from_millis(35));
 
-        // Trigger IDOK (1) or press Enter to navigate the dialog to the directory
+        // Send a single IDOK command to navigate the #32770 dialog into `dir_str` without double-submitting
         let _ = SendMessageW(dialog, WM_COMMAND, Some(WPARAM(1)), Some(LPARAM(0)));
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        let enter_inputs = [
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_RETURN,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_RETURN,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-        SendInput(&enter_inputs, std::mem::size_of::<INPUT>() as i32);
     }
 
     Ok(format!("已将文件对话框跳转至 {dir_str}"))

@@ -37,8 +37,9 @@ SetCompressor /SOLID lzma
 
 Section "Flint 核心程序" SecMain
   SectionIn RO
-  ; Gracefully terminate running Flint before overwriting binary
+  ; Gracefully terminate running Flint and wait for file handle release
   nsExec::ExecToStack 'taskkill /F /IM flint.exe'
+  Sleep 500
 
   SetOutPath "$INSTDIR"
   File "${EXE_SOURCE}"
@@ -66,6 +67,7 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::ExecToStack 'taskkill /F /IM flint.exe'
+  Sleep 500
 
   Delete "$INSTDIR\flint.exe"
   Delete "$INSTDIR\README.md"

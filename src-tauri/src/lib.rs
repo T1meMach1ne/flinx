@@ -900,10 +900,21 @@ fn resolve_webdav_target_url(raw: &str) -> Result<String, String> {
     }
 }
 
-fn persist_webdav_sync_status(app: &AppHandle, status_msg: String) {
+fn persist_webdav_config_and_status(
+    app: &AppHandle,
+    submitted: Option<&WebDavConfig>,
+    status_msg: String,
+) {
     let state = app.state::<AppState>();
     let now = Utc::now().timestamp_millis();
     let updated_cfg = if let Ok(mut s) = state.settings.lock() {
+        if let Some(cfg) = submitted {
+            s.webdav.url = cfg.url.clone();
+            s.webdav.username = cfg.username.clone();
+            s.webdav.password = cfg.password.clone();
+            s.webdav.passphrase = cfg.passphrase.clone();
+            s.webdav.auto_sync = cfg.auto_sync;
+        }
         s.webdav.last_sync_at = Some(now);
         s.webdav.last_sync_status = Some(status_msg);
         Some(s.webdav.clone())
@@ -951,7 +962,7 @@ async fn perform_webdav_push(app: &AppHandle, cfg: WebDavConfig) -> Result<Strin
         .map_err(|e| format!("WebDAV 上传连接失败: {e}"))?;
     if !resp.status().is_success() {
         let msg = format!("WebDAV 上传失败，HTTP {}", resp.status());
-        persist_webdav_sync_status(app, msg.clone());
+        persist_webdav_config_and_status(app, Some(&cfg), msg.clone());
         return Err(msg);
     }
     let tag = if encrypted { "AES-256-GCM 密文" } else { "明文 JSON" };
@@ -961,7 +972,7 @@ async fn perform_webdav_push(app: &AppHandle, cfg: WebDavConfig) -> Result<Strin
         bundle.scripts.len(),
         bundle.pinned_clipboard.len()
     );
-    persist_webdav_sync_status(app, msg.clone());
+    persist_webdav_config_and_status(app, Some(&cfg), msg.clone());
     Ok(msg)
 }
 
@@ -1046,7 +1057,7 @@ async fn webdav_pull_sync(
         .map_err(|e| format!("WebDAV 拉取连接失败: {e}"))?;
     if !resp.status().is_success() {
         let msg = format!("WebDAV 拉取失败，HTTP {}", resp.status());
-        persist_webdav_sync_status(&app, msg.clone());
+        persist_webdav_config_and_status(&app, Some(&cfg), msg.clone());
         return Err(msg);
     }
     let text = resp.text().await.map_err(|e| e.to_string())?;
@@ -1058,8 +1069,9 @@ async fn webdav_pull_sync(
     };
     reload_runtime_after_import(&app, &state);
     let tag = if encrypted { "已解密" } else { "明文" };
-    persist_webdav_sync_status(
+    persist_webdav_config_and_status(
         &app,
+        Some(&cfg),
         format!(
             "拉取合并成功（{tag} · {} 片段 · {} 脚本）",
             summary.snippets_merged, summary.scripts_merged
@@ -1465,12 +1477,13 @@ fn open_ide_workspace(
     state: State<'_, AppState>,
     path: String,
     ide: String,
+    ide_label: Option<String>,
     query: Option<String>,
 ) -> Result<(), String> {
     if let Ok(db) = state.db.lock() {
         let _ = db.record_launch(&format!("ide:{ide}:{path}"), query.as_deref());
     }
-    open_ide_project(&path, &ide).map_err(|e| e.to_string())?;
+    open_ide_project(&path, &ide, ide_label.as_deref()).map_err(|e| e.to_string())?;
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }

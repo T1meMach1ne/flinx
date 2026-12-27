@@ -1978,13 +1978,25 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
     match tool {
         "vscode" => {
             #[cfg(windows)]
-            Command::new("cmd").args(["/C", "code", path]).spawn()?;
+            {
+                use std::os::windows::process::CommandExt;
+                Command::new("cmd")
+                    .args(["/C", "code", path])
+                    .creation_flags(0x08000000)
+                    .spawn()?;
+            }
             #[cfg(not(windows))]
             Command::new("code").arg(path).spawn()?;
         }
         "cursor" => {
             #[cfg(windows)]
-            Command::new("cmd").args(["/C", "cursor", path]).spawn()?;
+            {
+                use std::os::windows::process::CommandExt;
+                Command::new("cmd")
+                    .args(["/C", "cursor", path])
+                    .creation_flags(0x08000000)
+                    .spawn()?;
+            }
             #[cfg(not(windows))]
             Command::new("cursor").arg(path).spawn()?;
         }
@@ -2405,10 +2417,17 @@ mod tests {
             "ping -n 4 github.com"
         );
 
-        // 6. Timer query parsing & system commands search
+        // 6. Timer query parsing (including Unicode safety) & system commands search
         let t = parse_timer_query("timer 15m 喝水").expect("timer parse");
         assert_eq!(t.seconds, 900);
         assert_eq!(t.label, "喝水");
+        // Must not panic on Unicode characters whose lowercase expands in UTF-8 byte length
+        let t_uni = parse_timer_query("TIMER 5m İstanbul").expect("unicode timer");
+        assert_eq!(t_uni.seconds, 300);
+        assert_eq!(t_uni.label, "İstanbul");
+
+        // Sensible Unix timestamp bounds (reject 0000123456)
+        assert!(evaluate_smart_converters("0000123456").is_empty());
 
         let cmds = search_system_commands("suoping");
         assert!(cmds.iter().any(|c| c.id == "lock"));

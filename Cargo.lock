@@ -1375,6 +1375,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.24",
+ "uuid",
  "windows 0.61.3",
 ]
 

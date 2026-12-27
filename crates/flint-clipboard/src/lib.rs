@@ -697,9 +697,15 @@ mod tests {
         // Must not trigger inside another word
         assert!(match_expander_buffer("foo;mail", ";", &entries).is_none());
 
-        // Cursor marker calculation
+        // Cursor marker & UUID expansion calculation
         let (expanded, left_steps) = expand_with_cursor(&matched2.body, None);
         assert_eq!(expanded, "Best regards,\n (Flint)");
         assert_eq!(left_steps, 8);
+
+        let (uuid_out, uuid_steps) = expand_with_cursor("id={{uuid}}", None);
+        assert!(uuid_out.starts_with("id="));
+        assert!(!uuid_out.contains("{{uuid}}"));
+        assert_eq!(uuid_out.len(), 3 + 36);
+        assert_eq!(uuid_steps, 0);
     }
 }

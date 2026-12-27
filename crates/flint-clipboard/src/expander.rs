@@ -5,6 +5,7 @@ use crate::{
 use chrono::Local;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct ExpanderEntry {
@@ -39,7 +40,7 @@ impl Default for ExpanderConfig {
     }
 }
 
-/// Expand snippet variables (`{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, `{{cursor}}`).
+/// Expand snippet variables (`{{date}}`, `{{time}}`, `{{datetime}}`, `{{uuid}}`, `{{clipboard}}`, `{{cursor}}`).
 /// Returns `(expanded_text_without_cursor_marker, cursor_left_steps)`.
 pub fn expand_with_cursor(body: &str, clipboard_text: Option<&str>) -> (String, usize) {
     let now = Local::now();
@@ -47,6 +48,10 @@ pub fn expand_with_cursor(body: &str, clipboard_text: Option<&str>) -> (String, 
         .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
         .replace("{{time}}", &now.format("%H:%M:%S").to_string())
         .replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string());
+
+    if text.contains("{{uuid}}") {
+        text = text.replace("{{uuid}}", &Uuid::new_v4().to_string());
+    }
 
     if text.contains("{{clipboard}}") {
         text = text.replace("{{clipboard}}", clipboard_text.unwrap_or(""));
@@ -120,7 +125,7 @@ mod win_hook {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LEFT, VK_LSHIFT, VK_MENU, VK_RETURN, VK_RSHIFT,
         VK_SHIFT, VK_SPACE, VK_TAB,
     };
@@ -137,6 +142,10 @@ mod win_hook {
     }
 
     static GLOBALS: OnceLock<HookGlobals> = OnceLock::new();
+
+    fn is_vk_down(vk: VIRTUAL_KEY) -> bool {
+        unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
+    }
 
     fn vk_to_ascii(vk: u32, shift: bool) -> Option<char> {
         match vk {
@@ -206,11 +215,11 @@ mod win_hook {
             // Ignore our own or other injected keystrokes
             if (kb.flags.0 & LLKHF_INJECTED.0) == 0 {
                 if let Some(g) = GLOBALS.get() {
-                    let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                    let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
-                    let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
-                        || (GetKeyState(VK_LSHIFT.0 as i32) as u16 & 0x8000) != 0
-                        || (GetKeyState(VK_RSHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    let ctrl = is_vk_down(VK_CONTROL);
+                    let alt = is_vk_down(VK_MENU);
+                    let shift = is_vk_down(VK_SHIFT)
+                        || is_vk_down(VK_LSHIFT)
+                        || is_vk_down(VK_RSHIFT);
 
                     if ctrl || alt {
                         if let Ok(mut b) = g.buffer.lock() {
@@ -279,6 +288,16 @@ mod win_hook {
                                                         send_vk_repeat(VK_LEFT, left_steps);
                                                     }
                                                     cb(entry.id, entry.keyword);
+
+                                                    // Restore previous system clipboard text without polluting history
+                                                    if let Some(orig) = prev_clip {
+                                                        std::thread::sleep(Duration::from_millis(180));
+                                                        let orig_hash = sha256_hex(orig.as_bytes());
+                                                        if let Ok(mut guard) = ig_hash.lock() {
+                                                            *guard = Some(orig_hash);
+                                                        }
+                                                        let _ = write_text_to_clipboard(&orig);
+                                                    }
                                                 }
                                             });
                                         }

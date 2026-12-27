@@ -245,9 +245,19 @@ export default function ClipboardView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (saveSnippetItem || tagEditItem || editingContent !== null) return;
+      if (saveSnippetItem || tagEditItem || editingContent !== null) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setSaveSnippetItem(null);
+          setTagEditItem(null);
+          setEditingContent(null);
+        }
+        return;
+      }
       if (ctxMenu && e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         setCtxMenu(null);
         return;
       }
@@ -263,8 +273,8 @@ export default function ClipboardView({
         handlePaste(selected, e.shiftKey, true);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [items.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu]);
 
   const handleTogglePrivacyMask = async () => {

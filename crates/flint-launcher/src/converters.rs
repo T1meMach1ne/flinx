@@ -103,12 +103,18 @@ pub fn evaluate_smart_converters(query: &str) -> Vec<QuickUtilityResult> {
 // ---- 1. Zero-Prefix Timestamp Bidirectional Converter ----
 
 fn try_convert_timestamp(q: &str) -> Option<QuickUtilityResult> {
-    // 10-digit seconds or 13-digit milliseconds Unix timestamp
+    // 10-digit seconds or 13-digit milliseconds Unix timestamp within sensible 2000..=2100 range
     if (q.len() == 10 || q.len() == 13) && q.chars().all(|c| c.is_ascii_digit()) {
         let num: i64 = q.parse().ok()?;
         let dt_utc = if q.len() == 13 {
+            if !(946_684_800_000..=4_102_444_800_000).contains(&num) {
+                return None;
+            }
             Utc.timestamp_millis_opt(num).single()?
         } else {
+            if !(946_684_800..=4_102_444_800).contains(&num) {
+                return None;
+            }
             Utc.timestamp_opt(num, 0).single()?
         };
         let dt_local: DateTime<Local> = dt_utc.into();

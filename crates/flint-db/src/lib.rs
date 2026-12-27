@@ -428,21 +428,18 @@ impl FlintDb {
         let kind = kind_filter.filter(|k| !k.is_empty() && *k != "all");
         let tag = tag_filter.map(str::trim).filter(|t| !t.is_empty() && *t != "all");
 
-        let mut items = if q.is_empty() {
-            self.list_clipboard_recent(kind, limit_i64)?
-        } else if let Some(fts_query) = build_fts_query(q) {
-            match self.search_clipboard_fts(&fts_query, kind, limit_i64) {
-                Ok(found) if !found.is_empty() => found,
-                _ => self.search_clipboard_like(q, kind, limit_i64)?,
-            }
-        } else {
-            self.search_clipboard_like(q, kind, limit_i64)?
-        };
-
-        if let Some(target_tag) = tag {
-            items.retain(|it| it.tag.as_deref() == Some(target_tag));
+        if q.is_empty() {
+            return self.list_clipboard_recent(kind, tag, limit_i64);
         }
-        Ok(items)
+
+        if let Some(fts_query) = build_fts_query(q) {
+            match self.search_clipboard_fts(&fts_query, kind, tag, limit_i64) {
+                Ok(found) if !found.is_empty() => return Ok(found),
+                _ => {}
+            }
+        }
+
+        self.search_clipboard_like(q, kind, tag, limit_i64)
     }
 
     pub fn set_clipboard_tag(&self, id: i64, tag: Option<&str>) -> Result<(), DbError> {
@@ -469,36 +466,23 @@ impl FlintDb {
     fn list_clipboard_recent(
         &self,
         kind: Option<&str>,
+        tag: Option<&str>,
         limit: i64,
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let mut items = Vec::new();
-        if let Some(k) = kind {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-                FROM clipboard_items
-                WHERE kind = ?1
-                ORDER BY pinned DESC, updated_at DESC
-                LIMIT ?2
-                "#,
-            )?;
-            let rows = stmt.query_map(params![k, limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-                FROM clipboard_items
-                ORDER BY pinned DESC, updated_at DESC
-                LIMIT ?1
-                "#,
-            )?;
-            let rows = stmt.query_map(params![limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
+            FROM clipboard_items
+            WHERE (?1 IS NULL OR kind = ?1)
+              AND (?2 IS NULL OR tag = ?2)
+            ORDER BY pinned DESC, updated_at DESC, id DESC
+            LIMIT ?3
+            "#,
+        )?;
+        let rows = stmt.query_map(params![kind, tag, limit], row_to_clipboard_item)?;
+        for row in rows {
+            items.push(row?);
         }
         Ok(items)
     }
@@ -507,39 +491,25 @@ impl FlintDb {
         &self,
         fts_query: &str,
         kind: Option<&str>,
+        tag: Option<&str>,
         limit: i64,
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let mut items = Vec::new();
-        if let Some(k) = kind {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
-                FROM clipboard_items c
-                JOIN clipboard_fts f ON c.id = f.rowid
-                WHERE clipboard_fts MATCH ?1 AND c.kind = ?2
-                ORDER BY c.pinned DESC, c.updated_at DESC
-                LIMIT ?3
-                "#,
-            )?;
-            let rows = stmt.query_map(params![fts_query, k, limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
-                FROM clipboard_items c
-                JOIN clipboard_fts f ON c.id = f.rowid
-                WHERE clipboard_fts MATCH ?1
-                ORDER BY c.pinned DESC, c.updated_at DESC
-                LIMIT ?2
-                "#,
-            )?;
-            let rows = stmt.query_map(params![fts_query, limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
+            FROM clipboard_items c
+            JOIN clipboard_fts f ON c.id = f.rowid
+            WHERE clipboard_fts MATCH ?1
+              AND (?2 IS NULL OR c.kind = ?2)
+              AND (?3 IS NULL OR c.tag = ?3)
+            ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC
+            LIMIT ?4
+            "#,
+        )?;
+        let rows = stmt.query_map(params![fts_query, kind, tag, limit], row_to_clipboard_item)?;
+        for row in rows {
+            items.push(row?);
         }
         Ok(items)
     }
@@ -548,38 +518,25 @@ impl FlintDb {
         &self,
         query: &str,
         kind: Option<&str>,
+        tag: Option<&str>,
         limit: i64,
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let pattern = format!("%{}%", query);
         let mut items = Vec::new();
-        if let Some(k) = kind {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-                FROM clipboard_items
-                WHERE kind = ?1 AND (content LIKE ?2 OR preview LIKE ?2 OR COALESCE(source_app, '') LIKE ?2 OR COALESCE(tag, '') LIKE ?2)
-                ORDER BY pinned DESC, updated_at DESC
-                LIMIT ?3
-                "#,
-            )?;
-            let rows = stmt.query_map(params![k, pattern, limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-                FROM clipboard_items
-                WHERE content LIKE ?1 OR preview LIKE ?1 OR COALESCE(source_app, '') LIKE ?1 OR COALESCE(tag, '') LIKE ?1
-                ORDER BY pinned DESC, updated_at DESC
-                LIMIT ?2
-                "#,
-            )?;
-            let rows = stmt.query_map(params![pattern, limit], row_to_clipboard_item)?;
-            for row in rows {
-                items.push(row?);
-            }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
+            FROM clipboard_items
+            WHERE (?1 IS NULL OR kind = ?1)
+              AND (?2 IS NULL OR tag = ?2)
+              AND (content LIKE ?3 OR preview LIKE ?3 OR COALESCE(source_app, '') LIKE ?3 OR COALESCE(tag, '') LIKE ?3)
+            ORDER BY pinned DESC, updated_at DESC, id DESC
+            LIMIT ?4
+            "#,
+        )?;
+        let rows = stmt.query_map(params![kind, tag, pattern, limit], row_to_clipboard_item)?;
+        for row in rows {
+            items.push(row?);
         }
         Ok(items)
     }
@@ -1306,6 +1263,17 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, a.id);
         assert_eq!(filtered[0].tag.as_deref(), Some("SQL"));
+
+        // Regression: tag filter must apply in SQL BEFORE LIMIT so older tagged rows are never dropped
+        db.upsert_clipboard_item("text", "newer 1", "newer 1", "t3", None, 100)
+            .unwrap();
+        db.upsert_clipboard_item("text", "newer 2", "newer 2", "t4", None, 100)
+            .unwrap();
+        let older_tagged = db
+            .list_clipboard_items_filtered(None, None, Some("SQL"), 1)
+            .unwrap();
+        assert_eq!(older_tagged.len(), 1);
+        assert_eq!(older_tagged[0].id, a.id);
 
         db.set_clipboard_tag(a.id, None).unwrap();
         assert_eq!(db.list_clipboard_tags().unwrap(), vec!["工作".to_string()]);
