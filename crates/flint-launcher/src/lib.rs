@@ -1,3 +1,23 @@
+pub mod converters;
+pub mod sources;
+pub mod windows_integration;
+
+pub use converters::{
+    evaluate_smart_converters, script_expects_args, script_presets, substitute_script_args,
+    ScriptPreset,
+};
+pub use sources::{
+    open_ide_project, scan_browser_bookmarks, scan_ide_recent_projects, search_bookmarks,
+    search_ide_projects, BookmarkEntry, IdeProject,
+};
+pub use windows_integration::{
+    activate_window, builtin_system_commands, execute_system_command,
+    get_foreground_hwnd_and_class, is_file_dialog_hwnd, jump_file_dialog_to_path,
+    list_open_explorer_folders, list_open_windows, parse_timer_query, perform_window_action,
+    search_open_windows, search_system_commands, show_windows_notification, ParsedTimerSpec,
+    SystemCommandEntry, WindowEntry,
+};
+
 use base64::Engine;
 use chrono::{Local, Utc};
 use netstat2::{get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
@@ -8,7 +28,7 @@ use std::io::Cursor;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use thiserror::Error;
@@ -570,18 +590,25 @@ pub fn evaluate_inline_query(query: &str) -> Vec<QuickUtilityResult> {
         results.push(hex_res);
     }
 
+    // Zero-prefix developer converters: Timestamp, Cron, JWT, Radix, Bytes, Units, px/rem
+    results.extend(evaluate_smart_converters(q));
+
     if let Some(val) = eval_math_expression(q) {
-        let formatted = format_number(val);
-        let subtitle = if (val - val.round()).abs() < 1e-10 && val >= 0.0 && val < 1e15 {
-            Some(format!("HEX 0x{:X}", val.round() as u64))
-        } else {
-            None
-        };
-        results.push(QuickUtilityResult {
-            label: format!("计算结果  {q}"),
-            value: formatted,
-            subtitle,
-        });
+        // Avoid duplicating bare hex literals already shown by radix converter
+        let already_radix = (q.starts_with("0x") || q.starts_with("0X")) && !q.contains(' ');
+        if !already_radix {
+            let formatted = format_number(val);
+            let subtitle = if (val - val.round()).abs() < 1e-10 && val >= 0.0 && val < 1e15 {
+                Some(format!("HEX 0x{:X}", val.round() as u64))
+            } else {
+                None
+            };
+            results.push(QuickUtilityResult {
+                label: format!("计算结果  {q}"),
+                value: formatted,
+                subtitle,
+            });
+        }
     }
 
     results
@@ -1225,6 +1252,7 @@ pub struct FileIndex {
     entries: RwLock<Vec<IndexedFile>>,
     indexing: AtomicBool,
     count: AtomicUsize,
+    last_scan_ms: AtomicU64,
 }
 
 impl Default for FileIndex {
@@ -1239,6 +1267,7 @@ impl FileIndex {
             entries: RwLock::new(Vec::new()),
             indexing: AtomicBool::new(false),
             count: AtomicUsize::new(0),
+            last_scan_ms: AtomicU64::new(0),
         }
     }
 
@@ -1248,6 +1277,10 @@ impl FileIndex {
 
     pub fn len(&self) -> usize {
         self.count.load(Ordering::Relaxed)
+    }
+
+    pub fn last_scan_ms(&self) -> u64 {
+        self.last_scan_ms.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1337,6 +1370,7 @@ impl FileIndex {
         }
         let idx = Arc::clone(self);
         std::thread::spawn(move || {
+            let scan_start = std::time::Instant::now();
             let mut seen = HashSet::with_capacity(16_384);
             let mut collected = Vec::with_capacity(16_384);
 
@@ -1407,6 +1441,8 @@ impl FileIndex {
                 idx.save_snapshot(cp);
             }
 
+            idx.last_scan_ms
+                .store(scan_start.elapsed().as_millis() as u64, Ordering::Relaxed);
             idx.indexing.store(false, Ordering::Relaxed);
         });
     }
@@ -2319,5 +2355,69 @@ mod tests {
         let run = run_script_command("powershell", "Write-Output 'flint-ok'", None).expect("run ps");
         assert_eq!(run.exit_code, 0);
         assert_eq!(run.stdout, "flint-ok");
+    }
+
+    #[test]
+    fn smart_converters_and_direction_a_c_parsers() {
+        // 1. Timestamp bidirectional
+        let ts_res = evaluate_smart_converters("1700000000");
+        assert_eq!(ts_res.len(), 1);
+        assert!(ts_res[0].value.contains("2023-11-"));
+
+        let date_res = evaluate_smart_converters("2026-12-27 19:00:00");
+        assert_eq!(date_res.len(), 1);
+        assert!(date_res[0].value.chars().all(|c| c.is_ascii_digit()));
+
+        // 2. Cron parser
+        let cron_res = evaluate_smart_converters("cron 0 9 * * 1-5");
+        assert_eq!(cron_res.len(), 1);
+        assert!(cron_res[0].value.contains("09:00"));
+        assert!(cron_res[0].subtitle.as_deref().unwrap().contains("接下来 5 次"));
+
+        // 3. Radix / Bytes / CSS px-rem / Temp
+        let hex_res = evaluate_smart_converters("255 to hex");
+        assert_eq!(hex_res[0].value, "0xFF");
+
+        let byte_res = evaluate_smart_converters("128mb to kb");
+        assert_eq!(byte_res[0].value, "131072 KB");
+
+        let css_res = evaluate_smart_converters("24px to rem");
+        assert_eq!(css_res[0].value, "1.5rem");
+
+        let temp_res = evaluate_smart_converters("0c to f");
+        assert_eq!(temp_res[0].value, "32 °F");
+
+        // 4. Local JWT decoding
+        let sample_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkZsaW50IiwiZXhwIjoxOTk5OTk5OTk5fQ.sig1234567890";
+        let jwt_res = evaluate_smart_converters(sample_jwt);
+        assert_eq!(jwt_res.len(), 1);
+        assert!(jwt_res[0].value.contains("\"name\": \"Flint\""));
+        assert!(jwt_res[0].subtitle.as_deref().unwrap().contains("alg=HS256"));
+
+        // 5. Parameterized script substitution
+        assert!(script_expects_args("ping -n 4 {{arg}}"));
+        assert_eq!(
+            substitute_script_args("ping -n {{1}} {{2}}", "4 8.8.8.8"),
+            "ping -n 4 8.8.8.8"
+        );
+        assert_eq!(
+            substitute_script_args("ping -n 4 {{arg}}", "github.com"),
+            "ping -n 4 github.com"
+        );
+
+        // 6. Timer query parsing & system commands search
+        let t = parse_timer_query("timer 15m 喝水").expect("timer parse");
+        assert_eq!(t.seconds, 900);
+        assert_eq!(t.label, "喝水");
+
+        let cmds = search_system_commands("suoping");
+        assert!(cmds.iter().any(|c| c.id == "lock"));
+
+        // 7. File URI parser for VS Code / Cursor
+        #[cfg(windows)]
+        {
+            let p = sources::parse_file_uri_to_path("file:///d%3A/JavaProject/flint").unwrap();
+            assert_eq!(p, r"D:\JavaProject\flint");
+        }
     }
 }

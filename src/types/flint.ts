@@ -15,6 +15,9 @@ export interface ShortcutConfig {
   launcher: string;
   clipboard: string;
   media: string;
+  screenshot_ocr: string;
+  quick_switch: string;
+  paste_stack: string;
 }
 
 export interface WebSearchEngine {
@@ -30,6 +33,24 @@ export interface WebSearchMatch {
   url: string;
 }
 
+export interface ActiveTimerState {
+  id: number;
+  label: string;
+  ends_at_ms: number;
+}
+
+export interface PasteStackItem {
+  id: number;
+  kind: string;
+  preview: string;
+  content: string;
+}
+
+export interface PasteStackSnapshot {
+  recording: boolean;
+  items: PasteStackItem[];
+}
+
 export interface AppStatus {
   version: string;
   db: DbStats;
@@ -38,12 +59,23 @@ export interface AppStatus {
   autostart_enabled: boolean;
   indexed_apps: number;
   indexed_projects: number;
+  indexed_ide_projects?: number;
+  indexed_bookmarks?: number;
   indexed_files?: number;
   indexing_files?: boolean;
+  index_duration_ms?: number;
+  memory_mb?: number;
   shortcut_conflicts?: string[];
   theme?: "dark" | "light" | "system";
   privacy_mask?: boolean;
+  panel_opacity?: number;
+  text_expander_enabled?: boolean;
   shortcuts?: ShortcutConfig;
+  paste_stack_count?: number;
+  paste_stack_recording?: boolean;
+  active_timer?: ActiveTimerState | null;
+  active_file_dialog?: boolean;
+  webdav_last_sync_status?: string | null;
 }
 
 export interface CustomRedactRule {
@@ -56,6 +88,10 @@ export interface WebDavConfig {
   url: string;
   username: string;
   password: string;
+  passphrase: string;
+  auto_sync: boolean;
+  last_sync_at?: number | null;
+  last_sync_status?: string | null;
 }
 
 export interface SyncImportSummary {
@@ -63,6 +99,12 @@ export interface SyncImportSummary {
   snippets_merged: number;
   scripts_merged: number;
   pinned_merged: number;
+}
+
+export interface WebDavPullResponse {
+  summary: SyncImportSummary;
+  encrypted: boolean;
+  remote_exported_at: number;
 }
 
 export interface FlintSettings {
@@ -77,6 +119,9 @@ export interface FlintSettings {
   privacy_mask: boolean;
   web_search_engines: WebSearchEngine[];
   webdav: WebDavConfig;
+  text_expander_enabled: boolean;
+  text_expander_prefix: string;
+  panel_opacity: number;
 }
 
 export interface SaveSettingsResponse {
@@ -97,6 +142,7 @@ export interface ClipboardItem {
   content_hash: string;
   source_app: string | null;
   pinned: boolean;
+  tag?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -160,6 +206,51 @@ export interface GitProject {
   matched_indices?: number[];
 }
 
+export interface IdeProject {
+  name: string;
+  path: string;
+  parent: string;
+  ide: string;
+  ide_label: string;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface BookmarkEntry {
+  title: string;
+  url: string;
+  browser: string;
+  folder: string;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface WindowEntry {
+  hwnd: number;
+  title: string;
+  process_name: string;
+  pid: number;
+  is_topmost: boolean;
+  is_minimized: boolean;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface SystemCommandEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  keywords: string;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface ParsedTimerSpec {
+  seconds: number;
+  label: string;
+  display: string;
+}
+
 export interface FileEntry {
   name: string;
   path: string;
@@ -201,6 +292,16 @@ export interface ScriptCommand {
   updated_at: number;
   score?: number;
   matched_indices?: number[];
+  args?: string | null;
+  rendered_preview?: string | null;
+}
+
+export interface ScriptPreset {
+  title: string;
+  keyword: string;
+  shell: string;
+  script: string;
+  description: string;
 }
 
 export interface ScriptRunResult {
@@ -217,10 +318,16 @@ export interface LauncherSearchResult {
   scripts?: ScriptCommand[];
   apps: AppEntry[];
   projects: GitProject[];
+  ide_projects?: IdeProject[];
+  bookmarks?: BookmarkEntry[];
+  windows?: WindowEntry[];
+  system_commands?: SystemCommandEntry[];
+  timer_spec?: ParsedTimerSpec | null;
   files: FileEntry[];
   web_match?: WebSearchMatch | null;
   indexed_files?: number;
   indexing_files?: boolean;
+  active_file_dialog?: boolean;
 }
 
 export type MediaAction =

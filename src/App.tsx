@@ -6,15 +6,23 @@ import {
   ClipboardList,
   Flame,
   Image as ImageIcon,
+  Layers,
   Search,
   Settings,
   Terminal,
+  Timer,
+  X,
 } from "lucide-react";
 import ClipboardView from "./components/ClipboardView";
 import LauncherView from "./components/LauncherView";
 import MediaView from "./components/MediaView";
 import SettingsView from "./components/SettingsView";
-import type { AppStatus, FlintMode } from "./types/flint";
+import type {
+  ActiveTimerState,
+  AppStatus,
+  FlintMode,
+  ScreenshotOcrResponse,
+} from "./types/flint";
 
 const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
   { id: "launcher", label: "启动器", shortcut: "Alt+Space", icon: Terminal },
@@ -25,12 +33,22 @@ const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Term
 
 const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
+function formatCountdown(endsAtMs: number, nowMs: number): string {
+  const remSec = Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000));
+  const m = Math.floor(remSec / 60);
+  const s = remSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 export default function App() {
   const [mode, setMode] = useState<FlintMode>("launcher");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pendingMediaPath, setPendingMediaPath] = useState<string | null>(null);
+  const [incomingOcr, setIncomingOcr] = useState<ScreenshotOcrResponse | null>(null);
+  const [activeTimer, setActiveTimer] = useState<ActiveTimerState | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -42,9 +60,18 @@ export default function App() {
 
   const refreshStatus = useCallback(() => {
     invoke<AppStatus>("get_app_status")
-      .then(setStatus)
+      .then((st) => {
+        setStatus(st);
+        setActiveTimer(st.active_timer ?? null);
+      })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!activeTimer) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeTimer]);
 
   useEffect(() => {
     refreshStatus();
@@ -65,9 +92,38 @@ export default function App() {
         })
       : Promise.resolve(() => {});
 
+    const unlistenPrefill = inTauri
+      ? listen<string>("flint://prefill-query", (event) => {
+          setMode("launcher");
+          setQuery(event.payload ?? "");
+          setTimeout(() => inputRef.current?.focus(), 25);
+        })
+      : Promise.resolve(() => {});
+
     const unlistenClip = inTauri
       ? listen("flint://clipboard-updated", () => {
           refreshStatus();
+        })
+      : Promise.resolve(() => {});
+
+    const unlistenStack = inTauri
+      ? listen("flint://paste-stack-updated", () => {
+          refreshStatus();
+        })
+      : Promise.resolve(() => {});
+
+    const unlistenTimer = inTauri
+      ? listen<ActiveTimerState | null>("flint://timer-updated", (event) => {
+          setActiveTimer(event.payload ?? null);
+          setNowMs(Date.now());
+        })
+      : Promise.resolve(() => {});
+
+    const unlistenOcr = inTauri
+      ? listen<ScreenshotOcrResponse>("flint://ocr-result", (event) => {
+          setIncomingOcr(event.payload);
+          setMode("media");
+          notify(`截屏 OCR 完成（识别出 ${event.payload.ocr.line_count} 行文字）`);
         })
       : Promise.resolve(() => {});
 
@@ -112,9 +168,13 @@ export default function App() {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
       unlistenMode.then((fn) => fn());
+      unlistenPrefill.then((fn) => fn());
       unlistenClip.then((fn) => fn());
+      unlistenStack.then((fn) => fn());
+      unlistenTimer.then((fn) => fn());
+      unlistenOcr.then((fn) => fn());
     };
-  }, [refreshStatus, query, mode]);
+  }, [refreshStatus, query, mode, notify]);
 
   const handleSendImageToMedia = (path: string) => {
     setPendingMediaPath(path);
@@ -130,6 +190,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedLight ? "light" : "dark";
   }, [resolvedLight]);
+
+  useEffect(() => {
+    const pct = Math.max(70, Math.min(100, status?.panel_opacity ?? 95));
+    const base = pct / 100;
+    const deep = Math.min(0.99, base + 0.03);
+    document.documentElement.style.setProperty("--flint-opacity", base.toFixed(2));
+    document.documentElement.style.setProperty("--flint-opacity-deep", deep.toFixed(2));
+  }, [status?.panel_opacity]);
 
   const modesWithShortcuts = MODES.map((m) => {
     if (m.id === "launcher") return { ...m, shortcut: status?.shortcuts?.launcher ?? m.shortcut };
@@ -167,10 +235,10 @@ export default function App() {
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
                     mode === "launcher"
-                      ? "搜索应用、全盘文件、Git 仓库，或输入 wx · f 搜文件 · D:\\ · 128*4 · :3000"
-                      : "检索剪贴板历史（中英文、代码、来源应用）..."
+                      ? "搜应用 / 文件 / IDE项目(p) / 书签(bm) / 窗口(w) / cron / timer / JWT / :3000"
+                      : "检索剪贴板历史（中英文、代码、标签、来源应用）..."
                   }
-                  className="w-full bg-transparent text-[16px] font-normal tracking-[-0.015em] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  className="w-full bg-transparent text-[15px] font-normal tracking-[-0.015em] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                 />
               </div>
             ) : (
@@ -180,8 +248,8 @@ export default function App() {
                 </span>
                 <span className="text-[11px] text-zinc-500">
                   {mode === "media"
-                    ? "纯 Rust 批量压缩 · WebP 转码 · 去 EXIF · Windows WinRT 离线识字"
-                    : "全局快捷键录制 · 主题外观 · 网页搜索关键词 · AI 脱敏规则"}
+                    ? "纯 Rust 批量压缩 · WebP 转码 · 去 EXIF · 全局 Alt+O 一键截屏 OCR"
+                    : "全局快捷键 · 全局文本展开 · 透明度 · E2EE 端到端加密 WebDAV 同步"}
                 </span>
               </div>
             )}
@@ -209,7 +277,7 @@ export default function App() {
             </kbd>
           </div>
 
-          {/* Sleek Apple Segmented Navigation Rail + Dynamic Status / Toast Pill */}
+          {/* Sleek Apple Segmented Navigation Rail + Dynamic Status / Timer / Toast Pill */}
           <div className="relative z-10 flex items-center justify-between gap-3 border-b border-white/[0.075] px-5 pb-2.5">
             <div className="flint-segmented inline-flex items-center gap-0.5 rounded-[11px] p-[3px]">
               {modesWithShortcuts.map((m) => {
@@ -245,7 +313,35 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex min-w-0 items-center justify-end">
+            <div className="flex min-w-0 items-center justify-end gap-2">
+              {activeTimer && (
+                <div className="flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 tabular-nums">
+                  <Timer className="h-3 w-3 text-emerald-300" />
+                  <span className="max-w-[90px] truncate">{activeTimer.label}</span>
+                  <span className="font-mono">{formatCountdown(activeTimer.ends_at_ms, nowMs)}</span>
+                  <button
+                    onClick={() => {
+                      invoke("cancel_countdown_timer").catch(() => {});
+                      notify("已取消倒计时");
+                    }}
+                    title="取消倒计时"
+                    className="ml-0.5 text-emerald-300/70 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              {(status?.paste_stack_count ?? 0) > 0 && (
+                <button
+                  onClick={() => setMode("clipboard")}
+                  title="顺序粘贴栈中有待粘贴记录"
+                  className="flint-pressable flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums"
+                >
+                  <Layers className="h-3 w-3" /> 栈 {status?.paste_stack_count}
+                </button>
+              )}
+
               <AnimatePresence mode="wait">
                 {toast ? (
                   <motion.div
@@ -265,7 +361,7 @@ export default function App() {
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.16 }}
-                    className="flex items-center gap-2.5 text-[11px] text-zinc-500 tabular-nums"
+                    className="flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums"
                   >
                     {status?.portable_mode && (
                       <span className="rounded-full bg-emerald-500/15 px-2 py-0.2 text-[10px] font-medium text-emerald-300">
@@ -280,6 +376,12 @@ export default function App() {
                         ? `${(status?.indexed_files ?? 0).toLocaleString()}…`
                         : (status?.indexed_files ?? 0).toLocaleString()}
                     </span>
+                    {status?.memory_mb ? (
+                      <>
+                        <span className="opacity-35">·</span>
+                        <span>{status.memory_mb} MB</span>
+                      </>
+                    ) : null}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -320,6 +422,8 @@ export default function App() {
                   <MediaView
                     initialImagePath={pendingMediaPath}
                     onClearInitialPath={() => setPendingMediaPath(null)}
+                    incomingOcr={incomingOcr}
+                    onClearIncomingOcr={() => setIncomingOcr(null)}
                     onNotify={notify}
                     nativeOcrSupported={status?.media.native_ocr_supported ?? true}
                   />
@@ -335,20 +439,20 @@ export default function App() {
             </AnimatePresence>
           </div>
 
-          {/* Single Unified Footer HUD (for non-Launcher views; Launcher renders its rich contextual HUD) */}
+          {/* Single Unified Footer HUD */}
           {mode !== "launcher" && (
             <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-[11px] text-zinc-500">
               <div className="flex items-center gap-2.5 tabular-nums">
                 <span className="font-medium text-zinc-400">
-                  Flint v{status?.version ?? "0.1.0"}
+                  Flint v{status?.version ?? "0.3.0"}
                 </span>
                 <span className="opacity-35">·</span>
                 <span>
                   {mode === "clipboard"
-                    ? "Enter 原样粘贴 · Shift+Enter 脱敏粘贴 · 右键更多"
+                    ? "Enter 粘贴 · Shift+Enter 脱敏 · 粘贴栈支持顺序出栈 · 右键打标签/OCR"
                     : mode === "media"
-                    ? "支持多图拖拽批量处理 · WinRT 离线 OCR"
-                    : "修改后点击右下角「保存设置」即时生效"}
+                    ? "支持多图拖拽批量处理 · 全局 Alt+O 截屏离线 OCR"
+                    : "支持按键录制 · 端到端加密 WebDAV 同步 · 修改后点击右下角保存"}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-zinc-400/80">

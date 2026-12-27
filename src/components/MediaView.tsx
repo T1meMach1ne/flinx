@@ -26,6 +26,8 @@ import type {
 interface MediaViewProps {
   initialImagePath: string | null;
   onClearInitialPath: () => void;
+  incomingOcr?: ScreenshotOcrResponse | null;
+  onClearIncomingOcr?: () => void;
   onNotify: (msg: string) => void;
   nativeOcrSupported: boolean;
 }
@@ -39,6 +41,8 @@ function formatBytes(bytes: number): string {
 export default function MediaView({
   initialImagePath,
   onClearInitialPath,
+  incomingOcr,
+  onClearIncomingOcr,
   onNotify,
   nativeOcrSupported,
 }: MediaViewProps) {
@@ -101,6 +105,17 @@ export default function MediaView({
       onClearInitialPath();
     }
   }, [initialImagePath]);
+
+  useEffect(() => {
+    if (incomingOcr) {
+      setQueue([incomingOcr.image]);
+      setActiveIdx(0);
+      setManualPath(incomingOcr.image.path);
+      setResults([]);
+      setOcrResult(incomingOcr.ocr);
+      onClearIncomingOcr?.();
+    }
+  }, [incomingOcr]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {

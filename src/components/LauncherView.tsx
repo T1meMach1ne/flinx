@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  AppWindow,
+  Bookmark,
   Calculator,
   Clock,
   Code2,
+  Columns2,
   Copy,
   CornerDownLeft,
   Edit3,
@@ -17,27 +20,39 @@ import {
   FolderOpen,
   Globe,
   KeyRound,
+  Maximize2,
   MoreHorizontal,
   Network,
+  Pin,
   Plus,
+  Power,
   RefreshCw,
+  Send,
   Shield,
   Skull,
   Sparkles,
   Terminal,
+  Timer,
   Trash2,
   Wifi,
+  X,
 } from "lucide-react";
 import type {
   AppEntry,
+  BookmarkEntry,
   FileEntry,
   GitProject,
+  IdeProject,
   LauncherSearchResult,
+  ParsedTimerSpec,
   PortInfo,
   QuickUtilityResult,
   ScriptCommand,
+  ScriptPreset,
   ScriptRunResult,
   Snippet,
+  SystemCommandEntry,
+  WindowEntry,
 } from "../types/flint";
 
 interface LauncherViewProps {
@@ -92,32 +107,37 @@ const BUILTIN_COMMANDS: BuiltinCmd[] = [
   },
   {
     id: "new_snippet",
-    title: "新建快捷片段 / Prompt 模板",
-    subtitle: "支持 {{date}} {{uuid}} {{clipboard}} 变量",
-    keywords: "snippet template prompt 新建 片段",
+    title: "新建快捷片段 / 全局自动展开词",
+    subtitle: "支持 {{date}} {{uuid}} {{clipboard}} {{cursor}} 与全局 ;展开",
+    keywords: "snippet template prompt expander 新建 片段 自动展开",
     icon: "new_snippet",
   },
   {
     id: "new_script",
-    title: "新建自定义脚本命令",
-    subtitle: "注册 PowerShell / CMD / Python 命令并在面板内看输出",
-    keywords: "script command shell powershell python 新建 脚本",
+    title: "新建自定义脚本命令（支持 {{arg}} 传参）",
+    subtitle: "注册 PowerShell / CMD / Python 命令并一键套用开发者预设",
+    keywords: "script command shell powershell python 新建 脚本 参数",
     icon: "new_script",
   },
   {
     id: "refresh",
-    title: "刷新应用、文件与 Git 索引",
-    subtitle: "重新扫描开始菜单、桌面、注册表与全盘文件",
+    title: "刷新应用、IDE、书签与全盘文件索引",
+    subtitle: "重新扫描应用、VS Code/Cursor/JetBrains、浏览器书签与全盘文件",
     keywords: "refresh reload reindex 刷新 索引",
     icon: "refresh",
   },
 ];
 
 type UnifiedItem =
+  | { kind: "timer"; id: string; section: string; score: number; data: ParsedTimerSpec }
   | { kind: "utility"; id: string; section: string; score: number; data: QuickUtilityResult }
   | { kind: "port"; id: string; section: string; score: number; data: PortInfo }
+  | { kind: "window"; id: string; section: string; score: number; data: WindowEntry }
+  | { kind: "syscmd"; id: string; section: string; score: number; data: SystemCommandEntry }
   | { kind: "app"; id: string; section: string; score: number; data: AppEntry }
+  | { kind: "ide"; id: string; section: string; score: number; data: IdeProject }
   | { kind: "project"; id: string; section: string; score: number; data: GitProject }
+  | { kind: "bookmark"; id: string; section: string; score: number; data: BookmarkEntry }
   | { kind: "file"; id: string; section: string; score: number; data: FileEntry }
   | { kind: "snippet"; id: string; section: string; score: number; data: Snippet }
   | { kind: "script"; id: string; section: string; score: number; data: ScriptCommand }
@@ -223,7 +243,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   const [scriptTitle, setScriptTitle] = useState("");
   const [scriptKeyword, setScriptKeyword] = useState("");
   const [scriptShell, setScriptShell] = useState("powershell");
+  const [scriptWorkDir, setScriptWorkDir] = useState("");
   const [scriptBody, setScriptBody] = useState("");
+  const [scriptPresets, setScriptPresets] = useState<ScriptPreset[]>([]);
   const [scriptOutput, setScriptOutput] = useState<{
     title: string;
     result: ScriptRunResult;
@@ -239,6 +261,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
+  useEffect(() => {
+    if (!isTauri()) return;
+    invoke<ScriptPreset[]>("get_script_presets")
+      .then(setScriptPresets)
+      .catch(() => {});
+  }, []);
+
   const fetchLauncher = useCallback(async () => {
     if (!isTauri()) {
       setData({
@@ -246,6 +275,10 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         ports: [],
         apps: [],
         projects: [],
+        ide_projects: [],
+        bookmarks: [],
+        windows: [],
+        system_commands: [],
         snippets: [],
         files: [],
       });
@@ -302,6 +335,16 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     }
 
     if (data) {
+      if (data.timer_spec) {
+        list.push({
+          kind: "timer",
+          id: `timer-${data.timer_spec.seconds}-${data.timer_spec.label}`,
+          section: "番茄钟与倒计时",
+          score: 9700,
+          data: data.timer_spec,
+        });
+      }
+
       if (data.web_match) {
         list.push({
           kind: "web",
@@ -317,8 +360,8 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       for (let i = 0; i < data.utilities.length; i++) {
         list.push({
           kind: "utility",
-          id: `util-${i}-${data.utilities[i].value}`,
-          section: "即时计算与工具",
+          id: `util-${i}-${data.utilities[i].value.slice(0, 24)}`,
+          section: "即时计算与智能换算",
           score: 9000 - i,
           data: data.utilities[i],
         });
@@ -337,6 +380,24 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
       if (q) {
         const ranked: UnifiedItem[] = [];
+        for (const w of data.windows ?? []) {
+          ranked.push({
+            kind: "window",
+            id: `win-${w.hwnd}`,
+            section: q === "w" || q.startsWith("w ") || q.startsWith("win") ? "当前打开窗口" : "最佳匹配",
+            score: w.score ?? 500,
+            data: w,
+          });
+        }
+        for (const sc of data.system_commands ?? []) {
+          ranked.push({
+            kind: "syscmd",
+            id: `sys-${sc.id}`,
+            section: "最佳匹配",
+            score: sc.score ?? 400,
+            data: sc,
+          });
+        }
         for (const app of data.apps) {
           ranked.push({
             kind: "app",
@@ -346,6 +407,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             data: app,
           });
         }
+        for (const ide of data.ide_projects ?? []) {
+          ranked.push({
+            kind: "ide",
+            id: `ide-${ide.ide}-${ide.path}`,
+            section: q === "p" || q.startsWith("p ") || q.startsWith("ide") ? "IDE 最近项目" : "最佳匹配",
+            score: ide.score ?? 0,
+            data: ide,
+          });
+        }
         for (const proj of data.projects) {
           ranked.push({
             kind: "project",
@@ -353,6 +423,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             section: "最佳匹配",
             score: proj.score ?? 0,
             data: proj,
+          });
+        }
+        for (const bm of data.bookmarks ?? []) {
+          ranked.push({
+            kind: "bookmark",
+            id: `bm-${bm.url}`,
+            section: q === "bm" || q.startsWith("bm ") ? "浏览器书签" : "最佳匹配",
+            score: bm.score ?? 0,
+            data: bm,
           });
         }
         for (const f of data.files ?? []) {
@@ -383,7 +462,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           });
         }
         ranked.sort((a, b) => b.score - a.score);
-        list.push(...ranked.slice(0, 18));
+        list.push(...ranked.slice(0, 22));
       } else {
         for (const app of data.apps) {
           list.push({
@@ -392,6 +471,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             section: "常用应用",
             score: app.score ?? 0,
             data: app,
+          });
+        }
+        for (const ide of (data.ide_projects ?? []).slice(0, 4)) {
+          list.push({
+            kind: "ide",
+            id: `ide-${ide.ide}-${ide.path}`,
+            section: "IDE 最近项目",
+            score: ide.score ?? 0,
+            data: ide,
           });
         }
         for (const proj of data.projects) {
@@ -424,23 +512,40 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       }
     }
 
-    const matchedBuiltins = BUILTIN_COMMANDS.filter(
-      (cmd) =>
-        !q ||
-        cmd.title.toLowerCase().includes(q) ||
-        cmd.keywords.toLowerCase().includes(q)
-    );
-    for (const cmd of matchedBuiltins.slice(0, q ? 3 : 5)) {
-      list.push({
-        kind: "builtin",
-        id: `builtin-${cmd.id}`,
-        section: "内置命令",
-        score: 100,
-        data: cmd,
-      });
+    const isSpecializedPrefix =
+      q === "w" ||
+      q.startsWith("w ") ||
+      q === "bm" ||
+      q.startsWith("bm ") ||
+      q === "p" ||
+      q.startsWith("p ") ||
+      q.startsWith("f ") ||
+      /^[a-z]:/i.test(q);
+
+    if (!isSpecializedPrefix) {
+      const matchedBuiltins = BUILTIN_COMMANDS.filter(
+        (cmd) =>
+          !q ||
+          cmd.title.toLowerCase().includes(q) ||
+          cmd.keywords.toLowerCase().includes(q)
+      );
+      for (const cmd of matchedBuiltins.slice(0, q ? 3 : 5)) {
+        list.push({
+          kind: "builtin",
+          id: `builtin-${cmd.id}`,
+          section: "内置命令",
+          score: 100,
+          data: cmd,
+        });
+      }
     }
 
-    if (q.length >= 2 && !q.startsWith("f ") && !/^[a-z]:/i.test(q) && !data?.web_match) {
+    if (
+      q.length >= 2 &&
+      !isSpecializedPrefix &&
+      !data?.web_match &&
+      (data?.utilities.length ?? 0) === 0
+    ) {
       const encoded = encodeURIComponent(query.trim());
       list.push({
         kind: "web",
@@ -484,7 +589,19 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         } else {
           await navigator.clipboard?.writeText(val);
         }
-        onNotify(`已复制${label ? ` ${label}` : ""}: ${val.slice(0, 42)}`);
+        onNotify(`已复制${label ? ` ${label}` : ""}: ${val.replace(/\s+/g, " ").slice(0, 42)}`);
+      } catch (e) {
+        onNotify(String(e));
+      }
+    },
+    [onNotify]
+  );
+
+  const jumpPathToDialog = useCallback(
+    async (path: string) => {
+      try {
+        const msg = await invoke<string>("jump_to_file_dialog", { path });
+        onNotify(msg);
       } catch (e) {
         onNotify(String(e));
       }
@@ -497,6 +614,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       const qOpt = query.trim() || null;
       try {
         switch (item.kind) {
+          case "timer": {
+            await invoke("start_countdown_timer", {
+              seconds: item.data.seconds,
+              label: item.data.label,
+            });
+            onNotify(`已启动 ${item.data.display} 倒计时：${item.data.label}`);
+            onSetQuery("");
+            break;
+          }
           case "utility":
             await copyValue(item.data.value, item.data.label);
             break;
@@ -510,6 +636,44 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               if (showAllPorts) loadManualPorts();
             }
             break;
+          case "window": {
+            const act = secondary ? "topmost" : "activate";
+            const msg = await invoke<string>("run_window_action", {
+              hwnd: item.data.hwnd,
+              action: act,
+            });
+            onNotify(msg);
+            if (secondary) fetchLauncher();
+            break;
+          }
+          case "syscmd": {
+            const msg = await invoke<string>("run_system_command", { cmdId: item.data.id });
+            onNotify(msg);
+            break;
+          }
+          case "ide": {
+            if (secondary) {
+              await invoke("open_in_terminal", { path: item.data.path });
+              onNotify(`已在终端打开 ${item.data.name}`);
+            } else {
+              await invoke("open_ide_workspace", {
+                path: item.data.path,
+                ide: item.data.ide,
+                query: qOpt,
+              });
+              onNotify(`正在用 ${item.data.ide_label} 打开 ${item.data.name}`);
+            }
+            break;
+          }
+          case "bookmark": {
+            if (secondary) {
+              await copyValue(item.data.url, "书签链接");
+            } else {
+              await invoke("open_url", { url: item.data.url });
+              onNotify(`正在打开书签：${item.data.title}`);
+            }
+            break;
+          }
           case "project": {
             const tool = secondary ? "terminal" : "vscode";
             await invoke("open_git_project", { path: item.data.path, tool, query: qOpt });
@@ -521,12 +685,16 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             onNotify(`正在启动 ${item.data.name}`);
             break;
           case "file":
-            await invoke("open_file_entry", {
-              path: item.data.path,
-              reveal: secondary,
-              query: qOpt,
-            });
-            onNotify(secondary ? `已定位 ${item.data.name}` : `正在打开 ${item.data.name}`);
+            if (data?.active_file_dialog && !secondary) {
+              await jumpPathToDialog(item.data.path);
+            } else {
+              await invoke("open_file_entry", {
+                path: item.data.path,
+                reveal: secondary,
+                query: qOpt,
+              });
+              onNotify(secondary ? `已定位 ${item.data.name}` : `正在打开 ${item.data.name}`);
+            }
             break;
           case "snippet":
             await invoke("paste_snippet", { id: item.data.id, autoPaste: !secondary });
@@ -542,6 +710,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             try {
               const result = await invoke<ScriptRunResult>("execute_script", {
                 id: item.data.id,
+                args: item.data.args ?? null,
                 query: qOpt,
               });
               setScriptOutput({ title: item.data.title, result });
@@ -591,6 +760,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               setScriptTitle("");
               setScriptKeyword("");
               setScriptShell("powershell");
+              setScriptWorkDir("");
               setScriptBody("");
               setShowSnippetForm(false);
               setShowScriptForm(true);
@@ -598,7 +768,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               const [appsCount, projCount] = await invoke<[number, number]>(
                 "refresh_launcher_index"
               );
-              onNotify(`索引已刷新：${appsCount} 应用 · ${projCount} Git 仓库，后台正在更新全盘文件`);
+              onNotify(`索引已刷新：${appsCount} 应用 · ${projCount} 项目，后台正在更新全盘文件`);
               fetchLauncher();
             }
             break;
@@ -613,13 +783,114 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         onNotify(`执行失败: ${String(e)}`);
       }
     },
-    [copyValue, fetchLauncher, loadManualPorts, onNotify, query, showAllPorts]
+    [
+      copyValue,
+      data?.active_file_dialog,
+      fetchLauncher,
+      jumpPathToDialog,
+      loadManualPorts,
+      onNotify,
+      onSetQuery,
+      query,
+      showAllPorts,
+    ]
   );
 
   // Build Listary-style Right-Click / Ctrl+K Context Actions for any item
   const getActionsForItem = useCallback(
     (item: UnifiedItem): ContextAction[] => {
       switch (item.kind) {
+        case "window":
+          return [
+            {
+              id: "activate",
+              label: "切换并激活窗口",
+              shortcut: "Enter",
+              icon: AppWindow,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "topmost",
+              label: item.data.is_topmost ? "取消窗口置顶" : "置顶窗口 (Always on Top)",
+              shortcut: "Shift+Enter",
+              icon: Pin,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "left",
+              label: "贴靠左半屏",
+              icon: Columns2,
+              run: async () => {
+                const msg = await invoke<string>("run_window_action", {
+                  hwnd: item.data.hwnd,
+                  action: "left",
+                });
+                onNotify(msg);
+              },
+            },
+            {
+              id: "right",
+              label: "贴靠右半屏",
+              icon: Columns2,
+              run: async () => {
+                const msg = await invoke<string>("run_window_action", {
+                  hwnd: item.data.hwnd,
+                  action: "right",
+                });
+                onNotify(msg);
+              },
+            },
+            {
+              id: "center",
+              label: "居中 80% 尺寸",
+              icon: Maximize2,
+              run: async () => {
+                const msg = await invoke<string>("run_window_action", {
+                  hwnd: item.data.hwnd,
+                  action: "center",
+                });
+                onNotify(msg);
+              },
+            },
+            {
+              id: "maximize",
+              label: "最大化窗口",
+              icon: Maximize2,
+              run: async () => {
+                const msg = await invoke<string>("run_window_action", {
+                  hwnd: item.data.hwnd,
+                  action: "maximize",
+                });
+                onNotify(msg);
+              },
+            },
+            {
+              id: "close",
+              label: "关闭窗口",
+              danger: true,
+              icon: X,
+              run: async () => {
+                const msg = await invoke<string>("run_window_action", {
+                  hwnd: item.data.hwnd,
+                  action: "close",
+                });
+                onNotify(msg);
+                fetchLauncher();
+              },
+            },
+            {
+              id: "kill",
+              label: `强制结束进程 (${item.data.process_name})`,
+              danger: true,
+              icon: Skull,
+              run: async () => {
+                const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
+                onNotify(msg);
+                fetchLauncher();
+              },
+            },
+          ];
+
         case "file": {
           const actions: ContextAction[] = [
             {
@@ -627,7 +898,20 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               label: item.data.is_dir ? "打开文件夹" : "打开文件",
               shortcut: "Enter",
               icon: ExternalLink,
-              run: () => executeItem(item, false),
+              run: async () => {
+                await invoke("open_file_entry", {
+                  path: item.data.path,
+                  reveal: false,
+                  query: query.trim() || null,
+                });
+              },
+            },
+            {
+              id: "quick_switch",
+              label: "发送路径至活动文件对话框",
+              shortcut: "Ctrl+G",
+              icon: Send,
+              run: () => jumpPathToDialog(item.data.path),
             },
           ];
           if (item.data.is_dir) {
@@ -674,16 +958,66 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               shortcut: "Ctrl+Shift+C",
               icon: Copy,
               run: () => copyValue(item.data.path, "路径"),
-            },
-            {
-              id: "copy_name",
-              label: "复制文件名",
-              icon: Copy,
-              run: () => copyValue(item.data.name, "文件名"),
             }
           );
           return actions;
         }
+
+        case "ide":
+          return [
+            {
+              id: "open_ide",
+              label: `用 ${item.data.ide_label} 打开`,
+              shortcut: "Enter",
+              icon: Code2,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "terminal",
+              label: "在终端打开",
+              shortcut: "Shift+Enter",
+              icon: Terminal,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "quick_switch",
+              label: "发送路径至文件对话框",
+              shortcut: "Ctrl+G",
+              icon: Send,
+              run: () => jumpPathToDialog(item.data.path),
+            },
+            {
+              id: "drill",
+              label: "在 Flint 内浏览文件",
+              icon: FolderInput,
+              run: () => onSetQuery(`${item.data.path}\\`),
+            },
+            {
+              id: "copy_path",
+              label: "复制项目路径",
+              shortcut: "Ctrl+Shift+C",
+              icon: Copy,
+              run: () => copyValue(item.data.path, "项目路径"),
+            },
+          ];
+
+        case "bookmark":
+          return [
+            {
+              id: "open_bm",
+              label: "在浏览器中打开书签",
+              shortcut: "Enter",
+              icon: ExternalLink,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "copy_bm",
+              label: "复制书签 URL",
+              shortcut: "Shift+Enter",
+              icon: Copy,
+              run: () => executeItem(item, true),
+            },
+          ];
 
         case "app": {
           const actions: ContextAction[] = [
@@ -754,16 +1088,11 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               run: () => executeItem(item, true),
             },
             {
-              id: "explorer",
-              label: "在资源管理器打开",
-              icon: FolderOpen,
-              run: async () => {
-                await invoke("open_git_project", {
-                  path: item.data.path,
-                  tool: "explorer",
-                  query: query.trim() || null,
-                });
-              },
+              id: "quick_switch",
+              label: "发送路径至文件对话框",
+              shortcut: "Ctrl+G",
+              icon: Send,
+              run: () => jumpPathToDialog(item.data.path),
             },
             {
               id: "drill",
@@ -840,6 +1169,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 setScriptTitle(item.data.title);
                 setScriptKeyword(item.data.keyword ?? "");
                 setScriptShell(item.data.shell);
+                setScriptWorkDir(item.data.working_dir ?? "");
                 setScriptBody(item.data.script);
                 setShowSnippetForm(false);
                 setShowScriptForm(true);
@@ -893,7 +1223,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           return [
             {
               id: "copy",
-              label: "复制计算/工具结果",
+              label: "复制计算/转换结果",
               shortcut: "Enter",
               icon: Copy,
               run: () => executeItem(item, false),
@@ -912,12 +1242,12 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           ];
       }
     },
-    [copyValue, executeItem, fetchLauncher, onNotify, onSetQuery, query]
+    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, query]
   );
 
   const openContextMenu = useCallback(
     (item: UnifiedItem, clientX?: number, clientY?: number) => {
-      const menuWidth = 236;
+      const menuWidth = 244;
       const actionsCount = getActionsForItem(item).length;
       const menuHeight = actionsCount * 34 + 16;
       const winW = window.innerWidth;
@@ -938,12 +1268,10 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     [menuState, getActionsForItem]
   );
 
-  // Keyboard navigation for BOTH Context Menu and Main List
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (showSnippetForm || showScriptForm) return;
 
-      // Context menu keyboard handling
       if (menuState && menuActions.length > 0) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -978,7 +1306,6 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
       if (items.length === 0) return;
 
-      // Ctrl+K opens Listary/Raycast Action Menu for current selected item
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         const active = items[selectedIdx];
@@ -986,17 +1313,21 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return;
       }
 
-      // Ctrl+Shift+C copies path of active file / app / project
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
         const active = items[selectedIdx];
-        if (active && (active.kind === "file" || active.kind === "app" || active.kind === "project")) {
+        if (
+          active &&
+          (active.kind === "file" ||
+            active.kind === "app" ||
+            active.kind === "project" ||
+            active.kind === "ide")
+        ) {
           e.preventDefault();
           copyValue(active.data.path, "路径");
         }
         return;
       }
 
-      // Alt+1..9 instant execution
       if (e.altKey && e.key >= "1" && e.key <= "9") {
         const target = items[Number(e.key) - 1];
         if (target) {
@@ -1054,12 +1385,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           keyword: scriptKeyword.trim() || null,
           shell: scriptShell,
           script: scriptBody,
-          working_dir: null,
+          working_dir: scriptWorkDir.trim() || null,
         },
       });
       setEditingScriptId(null);
       setScriptTitle("");
       setScriptKeyword("");
+      setScriptWorkDir("");
       setScriptBody("");
       setShowScriptForm(false);
       onNotify(editingScriptId ? "脚本已更新" : "脚本命令已保存");
@@ -1089,7 +1421,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       setSnipKeyword("");
       setSnipBody("");
       setShowSnippetForm(false);
-      onNotify(editingSnippetId ? "快捷片段已更新" : "快捷片段已保存");
+      onNotify(editingSnippetId ? "快捷片段已更新（全局展开已同步）" : "快捷片段已保存");
       fetchLauncher();
     } catch (e) {
       onNotify(String(e));
@@ -1101,16 +1433,29 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   const actionHint = useMemo(() => {
     if (!activeItem) return { primary: "Enter 执行", secondary: null as string | null };
     switch (activeItem.kind) {
+      case "timer":
+        return { primary: "↵ 启动倒计时", secondary: null };
       case "utility":
         return { primary: "↵ 复制结果", secondary: null };
       case "port":
         return { primary: "↵ 结束进程", secondary: "⇧↵ 复制 PID" };
+      case "window":
+        return { primary: "↵ 切换窗口", secondary: "⇧↵ 置顶 / 右键分屏" };
+      case "syscmd":
+        return { primary: "↵ 执行系统指令", secondary: null };
+      case "ide":
+        return { primary: `↵ ${activeItem.data.ide_label} 打开`, secondary: "⇧↵ 终端" };
+      case "bookmark":
+        return { primary: "↵ 打开书签", secondary: "⇧↵ 复制链接" };
       case "project":
         return { primary: "↵ VS Code", secondary: "⇧↵ 终端" };
       case "app":
         return { primary: "↵ 启动应用", secondary: null };
       case "file":
-        return { primary: "↵ 打开", secondary: "⇧↵ 定位文件夹" };
+        return {
+          primary: data?.active_file_dialog ? "↵ 跳转至文件对话框" : "↵ 打开",
+          secondary: "⇧↵ 定位文件夹",
+        };
       case "snippet":
         return { primary: "↵ 展开粘贴", secondary: "⇧↵ 仅复制" };
       case "script":
@@ -1120,7 +1465,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       case "web":
         return { primary: "↵ 浏览器打开", secondary: null };
     }
-  }, [activeItem]);
+  }, [activeItem, data?.active_file_dialog]);
 
   let lastSection = "";
 
@@ -1131,12 +1476,25 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         if (menuState) setMenuState(null);
       }}
     >
+      {/* Active File Dialog Quick Switch Banner */}
+      {data?.active_file_dialog && (
+        <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/12 px-4 py-1.5 text-[11px] text-amber-200">
+          <div className="flex items-center gap-1.5">
+            <Send className="h-3.5 w-3.5 text-amber-300" />
+            <span>
+              检测到活动的系统「打开/保存」文件对话框：搜索任意文件夹并按 <strong>Enter</strong> 即可一键直达！
+            </span>
+          </div>
+          <span className="font-mono text-[10px] opacity-75">Quick Switch</span>
+        </div>
+      )}
+
       {/* Inline Snippet Creation / Edit Drawer */}
       {showSnippetForm && (
         <div className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-amber-200">
             <span>
-              {editingSnippetId ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;uuid&#125;&#125; · &#123;&#123;clipboard&#125;&#125;）
+              {editingSnippetId ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;time&#125;&#125; · &#123;&#123;clipboard&#125;&#125; · &#123;&#123;cursor&#125;&#125;）
             </span>
             <button
               onClick={() => {
@@ -1152,13 +1510,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             <input
               value={snipTitle}
               onChange={(e) => setSnipTitle(e.target.value)}
-              placeholder="标题，如 PR 描述模板"
+              placeholder="标题，如常用邮箱"
               className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
             />
             <input
               value={snipKeyword}
               onChange={(e) => setSnipKeyword(e.target.value)}
-              placeholder="触发词（可选），如 pr"
+              placeholder="触发词（如 mail → 全局敲 ;mail+空格）"
               className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
             />
             <input
@@ -1172,7 +1530,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             value={snipBody}
             onChange={(e) => setSnipBody(e.target.value)}
             rows={2}
-            placeholder="输入片段正文..."
+            placeholder="输入片段正文（可插入 {{cursor}} 自动定位光标）..."
             className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
           />
           <div className="flex justify-end">
@@ -1186,11 +1544,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         </div>
       )}
 
-      {/* Inline Custom Script Creation / Edit Drawer */}
+      {/* Inline Custom Script Creation / Edit Drawer with Presets & Working Dir */}
       {showScriptForm && (
         <div className="border-b border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-emerald-200">
-            <span>{editingScriptId ? "编辑自定义脚本" : "新建自定义脚本命令"}</span>
+            <span>
+              {editingScriptId ? "编辑自定义脚本" : "新建自定义脚本命令"}（支持 &#123;&#123;arg&#125;&#125; / &#123;&#123;1&#125;&#125; 动态传参）
+            </span>
             <button
               onClick={() => {
                 setShowScriptForm(false);
@@ -1201,17 +1561,40 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               取消
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-2">
+
+          {!editingScriptId && scriptPresets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+              <span className="text-zinc-400">一键套用预设：</span>
+              {scriptPresets.map((pr) => (
+                <button
+                  key={pr.keyword}
+                  type="button"
+                  title={pr.description}
+                  onClick={() => {
+                    setScriptTitle(pr.title);
+                    setScriptKeyword(pr.keyword);
+                    setScriptShell(pr.shell);
+                    setScriptBody(pr.script);
+                  }}
+                  className="rounded-md border border-emerald-500/25 bg-black/35 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  {pr.title}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-4 gap-2">
             <input
               value={scriptTitle}
               onChange={(e) => setScriptTitle(e.target.value)}
-              placeholder="标题，如清理临时缓存"
+              placeholder="标题，如 Ping 主机"
               className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
             />
             <input
               value={scriptKeyword}
               onChange={(e) => setScriptKeyword(e.target.value)}
-              placeholder="触发词（可选），如 clean"
+              placeholder="触发词（如 ping）"
               className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
             />
             <select
@@ -1223,12 +1606,18 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               <option value="cmd">CMD</option>
               <option value="python">Python</option>
             </select>
+            <input
+              value={scriptWorkDir}
+              onChange={(e) => setScriptWorkDir(e.target.value)}
+              placeholder="工作目录（可选）"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+            />
           </div>
           <textarea
             value={scriptBody}
             onChange={(e) => setScriptBody(e.target.value)}
             rows={2}
-            placeholder="输入脚本命令..."
+            placeholder="输入脚本命令，如 ping -n 4 {{arg}} ..."
             className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
           />
           <div className="flex justify-end">
@@ -1242,7 +1631,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         </div>
       )}
 
-      {/* Script Execution Output Panel (Apple spring reveal) */}
+      {/* Script Execution Output Panel */}
       <AnimatePresence>
         {(runningScript || scriptOutput) && (
           <motion.div
@@ -1303,7 +1692,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         )}
       </AnimatePresence>
 
-      {/* Unified Listary-style Command List with Apple Scroll Edge Fade */}
+      {/* Unified Listary-style Command List */}
       <div className="flint-scroll-mask flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
@@ -1316,8 +1705,50 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             const showHeader = item.section !== lastSection;
             lastSection = item.section;
 
+            if (item.kind === "timer") {
+              return (
+                <div key={item.id}>
+                  {showHeader && (
+                    <div className="flint-section-label px-2 pb-1 pt-1.5 text-zinc-500">
+                      {item.section}
+                    </div>
+                  )}
+                  <div
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => executeItem(item, false)}
+                    className={`flint-pressable flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
+                      isSelected
+                        ? "border-emerald-400/45 bg-gradient-to-r from-emerald-500/18 via-emerald-500/8 to-transparent"
+                        : "border-white/8 bg-white/[0.03]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
+                        <Timer className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-medium text-emerald-300">
+                          后台倒计时提醒（到期弹出 Windows 通知）
+                        </div>
+                        <div className="text-[17px] font-semibold text-zinc-50">
+                          {item.data.display} · {item.data.label}
+                        </div>
+                      </div>
+                    </div>
+                    <kbd className="flint-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+                      ↵ 开始计时
+                    </kbd>
+                  </div>
+                </div>
+              );
+            }
+
             if (item.kind === "utility") {
               const colorMatch = item.data.label.match(/#[0-9A-Fa-f]{6}/);
+              const isMultiline = item.data.value.includes("\n");
               return (
                 <div key={item.id}>
                   {showHeader && (
@@ -1336,13 +1767,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       setSelectedIdx(idx);
                       openContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flint-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3.5 ${
+                    className={`flint-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
                       isSelected
                         ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/8 to-transparent shadow-[0_8px_32px_-12px_rgba(245,158,11,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]"
                         : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
                     }`}
                   >
-                    <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
                       {colorMatch ? (
                         <div
                           className="h-11 w-11 shrink-0 rounded-xl border border-white/25 shadow-lg"
@@ -1353,15 +1784,21 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           <Calculator className="h-5 w-5" />
                         </div>
                       )}
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-[11px] font-medium text-amber-300/85">
                           {item.data.label}
                         </div>
-                        <div className="flint-hero-value mt-0.5 truncate font-mono text-[26px] font-semibold text-zinc-50">
-                          {item.data.value}
-                        </div>
+                        {isMultiline ? (
+                          <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-[11px] text-zinc-200 select-text">
+                            {item.data.value}
+                          </pre>
+                        ) : (
+                          <div className="flint-hero-value mt-0.5 truncate font-mono text-[22px] font-semibold text-zinc-50">
+                            {item.data.value}
+                          </div>
+                        )}
                         {item.data.subtitle && (
-                          <div className="mt-0.5 text-[11px] text-zinc-400">
+                          <div className="mt-0.5 truncate text-[11px] text-zinc-400">
                             {item.data.subtitle}
                           </div>
                         )}
@@ -1395,7 +1832,6 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   }}
                   className="flint-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
                 >
-                  {/* Gliding Liquid-Glass Active Selection Surface (Apple Spring §3-4) */}
                   {isSelected && (
                     <motion.div
                       layoutId="launcher-active-row"
@@ -1407,6 +1843,104 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   )}
 
                   <div className="relative z-10 flex min-w-0 flex-1 items-center gap-3">
+                    {item.kind === "window" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-violet-500/30 bg-violet-500/15 text-violet-300">
+                          <AppWindow className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            {item.data.is_topmost && (
+                              <span className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] text-amber-300">
+                                置顶
+                              </span>
+                            )}
+                            <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.2 text-[10px] text-violet-300">
+                              窗口
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">
+                            {item.data.process_name} · PID {item.data.pid}
+                            {item.data.is_minimized ? " · 已最小化" : ""}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "syscmd" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/25 bg-rose-500/12 text-rose-300">
+                          <Power className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.2 text-[10px] text-rose-300">
+                              系统指令
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">
+                            {item.data.subtitle}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "ide" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-500/30 bg-indigo-500/15 text-indigo-300">
+                          <Code2 className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.name}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-[10px] text-indigo-300">
+                              {item.data.ide_label}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                        </div>
+                      </>
+                    )}
+
+                    {item.kind === "bookmark" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/15 text-cyan-300">
+                          <Bookmark className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.2 text-[10px] text-cyan-300">
+                              {item.data.browser}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-zinc-500">{item.data.url}</div>
+                        </div>
+                      </>
+                    )}
+
                     {item.kind === "app" && (
                       <>
                         {item.data.icon_data_url ? (
@@ -1544,6 +2078,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                             {item.data.keyword && (
                               <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
                                 {item.data.keyword}
+                                {item.data.args ? ` ${item.data.args}` : ""}
                               </span>
                             )}
                             <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-[10px] uppercase text-zinc-400">
@@ -1551,7 +2086,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                             </span>
                           </div>
                           <div className="truncate font-mono text-[10px] text-zinc-500">
-                            {item.data.script}
+                            {item.data.rendered_preview ?? item.data.script}
                           </div>
                         </div>
                       </>
@@ -1617,35 +2152,6 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                   {/* Right quick actions + more menu trigger + Alt+1..9 */}
                   <div className="relative z-10 flex shrink-0 items-center gap-1.5">
-                    {item.kind === "script" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
-                          <Terminal className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            {item.data.keyword && (
-                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
-                                {item.data.keyword}
-                              </span>
-                            )}
-                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-[10px] uppercase text-zinc-400">
-                              {item.data.shell}
-                            </span>
-                          </div>
-                          <div className="truncate font-mono text-[10px] text-zinc-500">
-                            {item.data.script}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
                     {item.kind === "port" && (
                       <button
                         onClick={(e) => {
@@ -1691,7 +2197,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         )}
       </div>
 
-      {/* Floating Right-Click / Ctrl+K Context Action Menu (Apple Origin-Anchored Materialize) */}
+      {/* Floating Right-Click / Ctrl+K Context Action Menu */}
       <AnimatePresence>
         {menuState && menuActions.length > 0 && (
           <motion.div
@@ -1702,7 +2208,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
             onClick={(e) => e.stopPropagation()}
-            className="flint-glass-popover fixed z-50 w-[236px] overflow-hidden rounded-xl p-1.5"
+            className="flint-glass-popover fixed z-50 w-[244px] overflow-hidden rounded-xl p-1.5"
           >
             {menuActions.map((act, idx) => {
               const Icon = act.icon;
@@ -1765,11 +2271,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           </button>
         </div>
         <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
-          <span>f 仅搜文件</span>
+          <span>w 窗口</span>
           <span className="opacity-40">·</span>
-          <span>D:\ 浏览目录</span>
+          <span>p 项目</span>
           <span className="opacity-40">·</span>
-          <span>Esc 隐藏</span>
+          <span>bm 书签</span>
+          <span className="opacity-40">·</span>
+          <span>f 文件</span>
+          <span className="opacity-40">·</span>
+          <span>Ctrl+G 跳转</span>
         </div>
       </div>
     </div>

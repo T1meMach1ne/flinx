@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "motion/react";
 import {
+  Activity,
   AlertTriangle,
   Cloud,
   CloudDownload,
@@ -9,10 +10,12 @@ import {
   Download,
   Globe,
   Keyboard,
+  Lock,
   Moon,
   Plus,
   Save,
   Shield,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -22,7 +25,9 @@ import type {
   CustomRedactRule,
   FlintSettings,
   SaveSettingsResponse,
+  ShortcutConfig,
   SyncImportSummary,
+  WebDavPullResponse,
   WebSearchEngine,
 } from "../types/flint";
 
@@ -62,6 +67,15 @@ function AppleSwitch({
   );
 }
 
+const DEFAULT_SHORTCUTS: ShortcutConfig = {
+  launcher: "Alt+Space",
+  clipboard: "Alt+V",
+  media: "Alt+D",
+  screenshot_ocr: "Alt+O",
+  quick_switch: "Ctrl+G",
+  paste_stack: "Alt+Shift+V",
+};
+
 export default function SettingsView({
   status,
   onNotify,
@@ -78,7 +92,7 @@ export default function SettingsView({
   const [newEngName, setNewEngName] = useState("");
   const [newEngUrl, setNewEngUrl] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
-  const [recordingKey, setRecordingKey] = useState<"launcher" | "clipboard" | "media" | null>(null);
+  const [recordingKey, setRecordingKey] = useState<keyof ShortcutConfig | null>(null);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
     const mods: string[] = [];
@@ -104,20 +118,23 @@ export default function SettingsView({
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       const fallback: FlintSettings = {
-        max_history: 300,
+        max_history: 500,
         ignored_apps: ["1password.exe", "bitwarden.exe", "keepass.exe", "flint.exe"],
         workspace_roots: ["D:\\JavaProject"],
         custom_redact_rules: [],
         autostart: false,
         portable_mode: false,
-        shortcuts: { launcher: "Alt+Space", clipboard: "Alt+V", media: "Alt+D" },
+        shortcuts: DEFAULT_SHORTCUTS,
         theme: "dark",
         privacy_mask: false,
         web_search_engines: [
           { keyword: "gh", name: "GitHub", url_template: "https://github.com/search?q={query}" },
           { keyword: "bd", name: "百度", url_template: "https://www.baidu.com/s?wd={query}" },
         ],
-        webdav: { url: "", username: "", password: "" },
+        webdav: { url: "", username: "", password: "", passphrase: "", auto_sync: false },
+        text_expander_enabled: true,
+        text_expander_prefix: ";",
+        panel_opacity: 95,
       };
       setSettings(fallback);
       setIgnoredInput(fallback.ignored_apps.join(", "));
@@ -249,10 +266,12 @@ export default function SettingsView({
   };
 
   const handleWebDavPush = async () => {
-    if (!settings) return;
     setSyncBusy(true);
     try {
       const msg = await invoke<string>("webdav_push_sync", { cfg: settings.webdav });
+      const fresh = await invoke<FlintSettings>("get_settings");
+      setSettings(fresh);
+      onRefreshStatus();
       onNotify(msg);
     } catch (e) {
       onNotify(String(e));
@@ -262,23 +281,41 @@ export default function SettingsView({
   };
 
   const handleWebDavPull = async () => {
-    if (!settings) return;
     setSyncBusy(true);
     try {
-      const sum = await invoke<SyncImportSummary>("webdav_pull_sync", { cfg: settings.webdav });
+      const resp = await invoke<WebDavPullResponse>("webdav_pull_sync", {
+        cfg: settings.webdav,
+      });
       const fresh = await invoke<FlintSettings>("get_settings");
       setSettings(fresh);
       setIgnoredInput(fresh.ignored_apps.join(", "));
       setRootsInput(fresh.workspace_roots.join("\n"));
       onRefreshStatus();
       onNotify(
-        `WebDAV 拉取合并完成：${sum.snippets_merged} 片段 · ${sum.scripts_merged} 脚本 · ${sum.pinned_merged} 置顶`
+        `WebDAV 拉取合并完成（${resp.encrypted ? "AES-256-GCM 已解密" : "明文"} · ${resp.summary.snippets_merged} 片段 · ${resp.summary.scripts_merged} 脚本）`
       );
     } catch (e) {
       onNotify(String(e));
     } finally {
       setSyncBusy(false);
     }
+  };
+
+  const updateWebDav = (patch: Partial<FlintSettings["webdav"]>) => {
+    const base = settings.webdav ?? {
+      url: "",
+      username: "",
+      password: "",
+      passphrase: "",
+      auto_sync: false,
+    };
+    setSettings({
+      ...settings,
+      webdav: {
+        ...base,
+        ...patch,
+      },
+    });
   };
 
   return (
@@ -298,9 +335,9 @@ export default function SettingsView({
         </div>
       )}
 
-      {/* Row 1: General + Theme & Storage */}
+      {/* Row 1: General + Appearance & Diagnostics */}
       <div className="grid grid-cols-2 gap-3.5">
-        <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
+        <div className="flint-card rounded-2xl p-3.5 space-y-2">
           <div className="flint-section-label text-zinc-400">基础与外观</div>
           <div className="divide-y divide-white/[0.06]">
             <div className="flex items-center justify-between py-2 first:pt-0.5 text-zinc-300">
@@ -341,6 +378,21 @@ export default function SettingsView({
                 ))}
               </div>
             </div>
+            <div className="flex items-center justify-between py-2 text-zinc-300">
+              <span>面板透明度 ({settings.panel_opacity ?? 95}%)</span>
+              <input
+                type="range"
+                min={70}
+                max={100}
+                value={settings.panel_opacity ?? 95}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setSettings({ ...settings, panel_opacity: val });
+                  document.documentElement.style.setProperty("--flint-opacity", (val / 100).toFixed(2));
+                }}
+                className="w-28 accent-amber-500"
+              />
+            </div>
             <div className="flex items-center justify-between pt-2 text-zinc-300">
               <span>剪贴板历史上限</span>
               <input
@@ -349,7 +401,7 @@ export default function SettingsView({
                 max={5000}
                 value={settings.max_history}
                 onChange={(e) =>
-                  setSettings({ ...settings, max_history: Number(e.target.value) || 300 })
+                  setSettings({ ...settings, max_history: Number(e.target.value) || 500 })
                 }
                 className="w-20 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-right font-mono text-zinc-200 tabular-nums focus:border-amber-400/50 focus:outline-none"
               />
@@ -357,10 +409,13 @@ export default function SettingsView({
           </div>
         </div>
 
+        {/* Live Telemetry & Performance Diagnostics Card */}
         <div className="flint-card flex flex-col justify-between rounded-2xl p-3.5 space-y-2">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="flint-section-label text-zinc-400">存储与实时索引</span>
+              <span className="flint-section-label flex items-center gap-1 text-zinc-400">
+                <Activity className="h-3 w-3 text-emerald-400" /> 索引与性能诊断
+              </span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                   settings.portable_mode
@@ -372,23 +427,43 @@ export default function SettingsView({
               </span>
             </div>
             <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
-              <div className="rounded-xl bg-black/30 px-2 py-2">
-                <div className="text-[14px] font-semibold text-zinc-100">
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-zinc-100">
                   {status?.indexed_apps ?? 0}
                 </div>
                 <div className="text-[10px] text-zinc-500">应用</div>
               </div>
-              <div className="rounded-xl bg-black/30 px-2 py-2">
-                <div className="text-[14px] font-semibold text-zinc-100">
-                  {status?.indexed_projects ?? 0}
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-indigo-300">
+                  {(status?.indexed_projects ?? 0) + (status?.indexed_ide_projects ?? 0)}
                 </div>
-                <div className="text-[10px] text-zinc-500">Git 仓库</div>
+                <div className="text-[10px] text-zinc-500">Git/IDE 项目</div>
               </div>
-              <div className="rounded-xl bg-black/30 px-2 py-2">
-                <div className="text-[14px] font-semibold text-amber-300">
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-cyan-300">
+                  {status?.indexed_bookmarks ?? 0}
+                </div>
+                <div className="text-[10px] text-zinc-500">浏览器书签</div>
+              </div>
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-amber-300">
                   {(status?.indexed_files ?? 0).toLocaleString()}
                 </div>
                 <div className="text-[10px] text-zinc-500">本地文件</div>
+              </div>
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-emerald-300">
+                  {status?.memory_mb ? `${status.memory_mb} MB` : "—"}
+                </div>
+                <div className="text-[10px] text-zinc-500">进程内存</div>
+              </div>
+              <div className="rounded-xl bg-black/30 px-2 py-1.5">
+                <div className="text-[13px] font-semibold text-zinc-200">
+                  {status?.index_duration_ms
+                    ? `${(status.index_duration_ms / 1000).toFixed(1)}s`
+                    : "缓存秒启"}
+                </div>
+                <div className="text-[10px] text-zinc-500">全盘扫描耗时</div>
               </div>
             </div>
             <div className="truncate text-[10px] text-zinc-500" title={status?.db.db_path}>
@@ -404,19 +479,14 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 2: Custom Global Shortcuts with Interactive Recorder */}
+      {/* Row 2: 6 Custom Global Shortcuts with Interactive Recorder */}
       <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-medium text-zinc-200">
             <Keyboard className="h-3.5 w-3.5 text-amber-400" /> 自定义全局快捷键（点击输入框直接按下组合键录制）
           </div>
           <button
-            onClick={() =>
-              setSettings({
-                ...settings,
-                shortcuts: { launcher: "Alt+Space", clipboard: "Alt+V", media: "Alt+D" },
-              })
-            }
+            onClick={() => setSettings({ ...settings, shortcuts: DEFAULT_SHORTCUTS })}
             className="text-[11px] text-zinc-400 hover:text-amber-300"
           >
             恢复默认
@@ -428,6 +498,9 @@ export default function SettingsView({
               { field: "launcher", label: "启动器主面板" },
               { field: "clipboard", label: "智能剪贴板" },
               { field: "media", label: "媒体处理盒" },
+              { field: "screenshot_ocr", label: "全局一键截屏 OCR" },
+              { field: "quick_switch", label: "文件对话框路径跳转" },
+              { field: "paste_stack", label: "顺序粘贴栈出栈粘贴" },
             ] as const
           ).map(({ field, label }) => {
             const isRec = recordingKey === field;
@@ -436,7 +509,7 @@ export default function SettingsView({
                 <span className="text-[11px] text-zinc-400">{label}</span>
                 <input
                   readOnly
-                  value={isRec ? "请按下组合键..." : settings.shortcuts[field]}
+                  value={isRec ? "请按下组合键..." : settings.shortcuts[field] ?? ""}
                   onFocus={() => setRecordingKey(field)}
                   onBlur={() => setRecordingKey(null)}
                   onKeyDown={(e) => {
@@ -467,10 +540,44 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 3: Custom Web Search Keywords (Listary style) */}
+      {/* Row 3: Global Text Expander (Direction B) */}
+      <div className="flint-card rounded-2xl p-3.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" /> 全局文本片段自动展开（Text Expander）
+          </div>
+          <AppleSwitch
+            checked={settings.text_expander_enabled ?? true}
+            onChange={(v) => setSettings({ ...settings, text_expander_enabled: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-3 text-[11px] text-zinc-400">
+          <span>
+            在任意软件中输入 <code className="text-amber-300">{settings.text_expander_prefix || ";"}触发词 + 空格/Tab</code> 自动展开片段（支持{" "}
+            <code className="text-zinc-300">&#123;&#123;date&#125;&#125;</code>、
+            <code className="text-zinc-300">&#123;&#123;clipboard&#125;&#125;</code>、
+            <code className="text-zinc-300">&#123;&#123;cursor&#125;&#125;</code>，密码管理器自动静默）
+          </span>
+          <label className="flex shrink-0 items-center gap-1.5 text-zinc-300">
+            <span>前缀</span>
+            <input
+              value={settings.text_expander_prefix ?? ";"}
+              maxLength={3}
+              onChange={(e) =>
+                setSettings({ ...settings, text_expander_prefix: e.target.value })
+              }
+              className="w-12 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-center font-mono text-amber-300 focus:border-amber-400/50 focus:outline-none"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Row 4: Custom Web Search Keywords */}
       <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center gap-1.5 font-medium text-zinc-200">
-          <Globe className="h-3.5 w-3.5 text-sky-400" /> 自定义网页搜索关键词（如输入 <code className="text-amber-300">gh tauri</code> / <code className="text-amber-300">bd rust</code>）
+          <Globe className="h-3.5 w-3.5 text-sky-400" /> 自定义网页搜索关键词（如输入{" "}
+          <code className="text-amber-300">gh tauri</code> /{" "}
+          <code className="text-amber-300">bd rust</code>）
         </div>
         <div className="flex flex-wrap gap-1.5">
           {settings.web_search_engines.map((eng, idx) => (
@@ -520,7 +627,7 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 4: Privacy Ignored Apps & Git Workspace Roots */}
+      {/* Row 5: Privacy Ignored Apps & Git Workspace Roots */}
       <div className="grid grid-cols-2 gap-3.5">
         <div className="flint-card rounded-2xl p-3.5 space-y-1.5">
           <div className="font-medium text-zinc-200">隐私排除进程（逗号分隔）</div>
@@ -544,7 +651,7 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 5: Custom Redaction Rules */}
+      {/* Row 6: Custom Redaction Rules */}
       <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center gap-1.5 font-medium text-zinc-200">
           <Shield className="h-3.5 w-3.5 text-emerald-400" /> 自定义 AI 脱敏正则规则
@@ -602,11 +709,11 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 6: Backup & Cross-Device WebDAV Sync */}
+      {/* Row 7: Backup & E2EE Encrypted WebDAV Auto-Sync (Direction D) */}
       <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-medium text-zinc-200">
-            <Cloud className="h-3.5 w-3.5 text-sky-400" /> 备份与跨设备同步（JSON 导出导入 / WebDAV）
+            <Cloud className="h-3.5 w-3.5 text-sky-400" /> 备份与端到端加密 WebDAV 同步
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -626,41 +733,49 @@ export default function SettingsView({
         <div className="grid grid-cols-12 gap-1.5">
           <input
             value={settings.webdav?.url ?? ""}
-            onChange={(e) =>
-              setSettings({
-                ...settings,
-                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), url: e.target.value },
-              })
-            }
+            onChange={(e) => updateWebDav({ url: e.target.value })}
             placeholder="WebDAV 目录或文件 URL（如坚果云 https://dav.jianguoyun.com/dav/flint/）"
             className="col-span-6 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
           />
           <input
             value={settings.webdav?.username ?? ""}
-            onChange={(e) =>
-              setSettings({
-                ...settings,
-                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), username: e.target.value },
-              })
-            }
+            onChange={(e) => updateWebDav({ username: e.target.value })}
             placeholder="账号"
-            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
           />
           <input
             type="password"
             value={settings.webdav?.password ?? ""}
-            onChange={(e) =>
-              setSettings({
-                ...settings,
-                webdav: { ...(settings.webdav ?? { url: "", username: "", password: "" }), password: e.target.value },
-              })
-            }
+            onChange={(e) => updateWebDav({ password: e.target.value })}
             placeholder="应用密码"
-            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+            className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-[11px] text-zinc-200 focus:border-amber-400/50 focus:outline-none"
           />
         </div>
-        <div className="flex items-center justify-between text-[11px] text-zinc-500">
-          <span>同步范围：设置、自定义脱敏规则、网页搜索引擎、快捷片段、自定义脚本与置顶剪贴板（不含密码）</span>
+        <div className="grid grid-cols-12 items-center gap-2">
+          <div className="col-span-7 flex items-center gap-1.5">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <input
+              type="password"
+              value={settings.webdav?.passphrase ?? ""}
+              onChange={(e) => updateWebDav({ passphrase: e.target.value })}
+              placeholder="端到端加密口令（选填，填写后自动以 AES-256-GCM 密文上传）"
+              className="w-full rounded-lg border border-emerald-500/25 bg-black/40 px-2.5 py-1.5 text-[11px] text-zinc-200 focus:border-emerald-400/50 focus:outline-none"
+            />
+          </div>
+          <div className="col-span-5 flex items-center justify-end gap-2 text-[11px] text-zinc-300">
+            <span>修改后自动后台同步</span>
+            <AppleSwitch
+              checked={settings.webdav?.auto_sync ?? false}
+              onChange={(v) => updateWebDav({ auto_sync: v })}
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+          <span className="truncate">
+            {settings.webdav?.last_sync_status
+              ? `最近同步：${settings.webdav.last_sync_status}`
+              : "同步范围：设置、脱敏规则、搜索引擎、片段、脚本与置顶剪贴板（不含本地密码）"}
+          </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={handleWebDavPush}

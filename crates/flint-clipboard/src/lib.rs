@@ -1,3 +1,8 @@
+pub mod expander;
+pub use expander::{
+    expand_with_cursor, match_expander_buffer, start_text_expander, ExpanderConfig, ExpanderEntry,
+};
+
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use regex::Regex;
@@ -662,5 +667,39 @@ mod tests {
         let long_cjk = "🔥".repeat(200) + "中文测试内容";
         let preview = make_preview(&long_cjk, 30);
         assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn text_expander_matching_and_cursor_positioning() {
+        let entries = vec![
+            ExpanderEntry {
+                id: 1,
+                keyword: "mail".to_string(),
+                body: "dev@flint.app".to_string(),
+            },
+            ExpanderEntry {
+                id: 2,
+                keyword: ";sig".to_string(),
+                body: "Best regards,\n{{cursor}} (Flint)".to_string(),
+            },
+        ];
+
+        // Prefixed keyword trigger
+        let (len, matched) = match_expander_buffer("hello ;mail", ";", &entries).expect("match");
+        assert_eq!(len, 5);
+        assert_eq!(matched.id, 1);
+
+        // Already-prefixed keyword trigger
+        let (len2, matched2) = match_expander_buffer(";sig", ";", &entries).expect("match2");
+        assert_eq!(len2, 4);
+        assert_eq!(matched2.id, 2);
+
+        // Must not trigger inside another word
+        assert!(match_expander_buffer("foo;mail", ";", &entries).is_none());
+
+        // Cursor marker calculation
+        let (expanded, left_steps) = expand_with_cursor(&matched2.body, None);
+        assert_eq!(expanded, "Best regards,\n (Flint)");
+        assert_eq!(left_steps, 8);
     }
 }

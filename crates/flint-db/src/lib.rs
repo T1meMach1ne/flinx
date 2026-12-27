@@ -29,6 +29,8 @@ pub struct ClipboardItem {
     pub content_hash: String,
     pub source_app: Option<String>,
     pub pinned: bool,
+    #[serde(default)]
+    pub tag: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -208,6 +210,22 @@ impl FlintDb {
             );
             "#,
         )?;
+
+        // Safe additive column migration for v0.3.0 clipboard tags
+        let has_tag: bool = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(clipboard_items)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            cols.iter().any(|c| c == "tag")
+        };
+        if !has_tag {
+            self.conn.execute_batch(
+                "ALTER TABLE clipboard_items ADD COLUMN tag TEXT;
+                 CREATE INDEX IF NOT EXISTS idx_clipboard_tag ON clipboard_items(tag);",
+            )?;
+        }
         Ok(())
     }
 
@@ -348,7 +366,7 @@ impl FlintDb {
 
         let item = self.conn.query_row(
             r#"
-            SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
             FROM clipboard_items
             WHERE content_hash = ?1
             "#,
@@ -378,7 +396,7 @@ impl FlintDb {
         self.conn
             .query_row(
                 r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
                 FROM clipboard_items
                 WHERE id = ?1
                 "#,
@@ -395,25 +413,57 @@ impl FlintDb {
         kind_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ClipboardItem>, DbError> {
-        let limit_i64 = limit.clamp(1, 500) as i64;
+        self.list_clipboard_items_filtered(query, kind_filter, None, limit)
+    }
+
+    pub fn list_clipboard_items_filtered(
+        &self,
+        query: Option<&str>,
+        kind_filter: Option<&str>,
+        tag_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ClipboardItem>, DbError> {
+        let limit_i64 = limit.clamp(1, 5000) as i64;
         let q = query.map(str::trim).unwrap_or("");
         let kind = kind_filter.filter(|k| !k.is_empty() && *k != "all");
+        let tag = tag_filter.map(str::trim).filter(|t| !t.is_empty() && *t != "all");
 
-        if q.is_empty() {
-            return self.list_clipboard_recent(kind, limit_i64);
-        }
-
-        // Try FTS5 prefix search first for ASCII/token queries; merge or fall back to LIKE for CJK/symbols.
-        if let Some(fts_query) = build_fts_query(q) {
-            let fts_rows = self.search_clipboard_fts(&fts_query, kind, limit_i64);
-            if let Ok(items) = fts_rows {
-                if !items.is_empty() {
-                    return Ok(items);
-                }
+        let mut items = if q.is_empty() {
+            self.list_clipboard_recent(kind, limit_i64)?
+        } else if let Some(fts_query) = build_fts_query(q) {
+            match self.search_clipboard_fts(&fts_query, kind, limit_i64) {
+                Ok(found) if !found.is_empty() => found,
+                _ => self.search_clipboard_like(q, kind, limit_i64)?,
             }
-        }
+        } else {
+            self.search_clipboard_like(q, kind, limit_i64)?
+        };
 
-        self.search_clipboard_like(q, kind, limit_i64)
+        if let Some(target_tag) = tag {
+            items.retain(|it| it.tag.as_deref() == Some(target_tag));
+        }
+        Ok(items)
+    }
+
+    pub fn set_clipboard_tag(&self, id: i64, tag: Option<&str>) -> Result<(), DbError> {
+        let clean = tag.map(str::trim).filter(|t| !t.is_empty());
+        self.conn.execute(
+            "UPDATE clipboard_items SET tag = ?1 WHERE id = ?2",
+            params![clean, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_clipboard_tags(&self) -> Result<Vec<String>, DbError> {
+        let mut out = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT tag FROM clipboard_items WHERE tag IS NOT NULL AND tag != '' ORDER BY tag ASC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     fn list_clipboard_recent(
@@ -425,7 +475,7 @@ impl FlintDb {
         if let Some(k) = kind {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
                 FROM clipboard_items
                 WHERE kind = ?1
                 ORDER BY pinned DESC, updated_at DESC
@@ -439,7 +489,7 @@ impl FlintDb {
         } else {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
                 FROM clipboard_items
                 ORDER BY pinned DESC, updated_at DESC
                 LIMIT ?1
@@ -463,7 +513,7 @@ impl FlintDb {
         if let Some(k) = kind {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.created_at, c.updated_at
+                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
                 FROM clipboard_items c
                 JOIN clipboard_fts f ON c.id = f.rowid
                 WHERE clipboard_fts MATCH ?1 AND c.kind = ?2
@@ -478,7 +528,7 @@ impl FlintDb {
         } else {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.created_at, c.updated_at
+                SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
                 FROM clipboard_items c
                 JOIN clipboard_fts f ON c.id = f.rowid
                 WHERE clipboard_fts MATCH ?1
@@ -505,9 +555,9 @@ impl FlintDb {
         if let Some(k) = kind {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
                 FROM clipboard_items
-                WHERE kind = ?1 AND (content LIKE ?2 OR preview LIKE ?2 OR COALESCE(source_app, '') LIKE ?2)
+                WHERE kind = ?1 AND (content LIKE ?2 OR preview LIKE ?2 OR COALESCE(source_app, '') LIKE ?2 OR COALESCE(tag, '') LIKE ?2)
                 ORDER BY pinned DESC, updated_at DESC
                 LIMIT ?3
                 "#,
@@ -519,9 +569,9 @@ impl FlintDb {
         } else {
             let mut stmt = self.conn.prepare(
                 r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
                 FROM clipboard_items
-                WHERE content LIKE ?1 OR preview LIKE ?1 OR COALESCE(source_app, '') LIKE ?1
+                WHERE content LIKE ?1 OR preview LIKE ?1 OR COALESCE(source_app, '') LIKE ?1 OR COALESCE(tag, '') LIKE ?1
                 ORDER BY pinned DESC, updated_at DESC
                 LIMIT ?2
                 "#,
@@ -873,6 +923,9 @@ impl FlintDb {
             "theme",
             "privacy_mask",
             "web_search_engines",
+            "text_expander_enabled",
+            "text_expander_prefix",
+            "panel_opacity",
         ];
 
         let all_settings = self.get_all_settings()?;
@@ -889,7 +942,7 @@ impl FlintDb {
         let mut pinned_clipboard = Vec::new();
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, kind, content, preview, content_hash, source_app, pinned, created_at, updated_at
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
             FROM clipboard_items
             WHERE pinned = 1 AND kind IN ('text', 'code')
             ORDER BY updated_at DESC
@@ -921,6 +974,9 @@ impl FlintDb {
             "theme",
             "privacy_mask",
             "web_search_engines",
+            "text_expander_enabled",
+            "text_expander_prefix",
+            "panel_opacity",
         ];
 
         let mut settings_restored = 0usize;
@@ -989,8 +1045,8 @@ impl FlintDb {
                 0,
             )?;
             self.conn.execute(
-                "UPDATE clipboard_items SET pinned = 1 WHERE id = ?1",
-                params![upserted.id],
+                "UPDATE clipboard_items SET pinned = 1, tag = COALESCE(?1, tag) WHERE id = ?2",
+                params![item.tag, upserted.id],
             )?;
             pinned_merged += 1;
         }
@@ -1026,8 +1082,9 @@ fn row_to_clipboard_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardIte
         content_hash: r.get(4)?,
         source_app: r.get(5)?,
         pinned: r.get::<_, i64>(6)? != 0,
-        created_at: r.get(7)?,
-        updated_at: r.get(8)?,
+        tag: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
     })
 }
 
@@ -1226,5 +1283,34 @@ mod tests {
         drop(db2);
         let _ = std::fs::remove_file(path1);
         let _ = std::fs::remove_file(path2);
+    }
+
+    #[test]
+    fn clipboard_tags_and_filtering() {
+        let (db, path) = temp_db();
+        let a = db
+            .upsert_clipboard_item("code", "SELECT * FROM users;", "SELECT", "t1", None, 100)
+            .unwrap();
+        let b = db
+            .upsert_clipboard_item("text", "meeting notes", "meeting", "t2", None, 100)
+            .unwrap();
+        db.set_clipboard_tag(a.id, Some("SQL")).unwrap();
+        db.set_clipboard_tag(b.id, Some("工作")).unwrap();
+
+        let tags = db.list_clipboard_tags().unwrap();
+        assert_eq!(tags, vec!["SQL".to_string(), "工作".to_string()]);
+
+        let filtered = db
+            .list_clipboard_items_filtered(None, None, Some("SQL"), 50)
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, a.id);
+        assert_eq!(filtered[0].tag.as_deref(), Some("SQL"));
+
+        db.set_clipboard_tag(a.id, None).unwrap();
+        assert_eq!(db.list_clipboard_tags().unwrap(), vec!["工作".to_string()]);
+
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 }
