@@ -40,6 +40,24 @@ export default function SettingsView({
   const [newEngKw, setNewEngKw] = useState("");
   const [newEngName, setNewEngName] = useState("");
   const [newEngUrl, setNewEngUrl] = useState("");
+  const [recordingKey, setRecordingKey] = useState<"launcher" | "clipboard" | "media" | null>(null);
+
+  const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
+    const mods: string[] = [];
+    if (e.ctrlKey) mods.push("Ctrl");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+    if (e.metaKey) mods.push("Super");
+    if (mods.length === 0) return null;
+
+    const ignored = ["Control", "Alt", "Shift", "Meta"];
+    if (ignored.includes(e.key)) return null;
+
+    let keyPart = e.key;
+    if (e.code === "Space" || e.key === " ") keyPart = "Space";
+    else if (e.key.length === 1) keyPart = e.key.toUpperCase();
+    return [...mods, keyPart].join("+");
+  };
 
   useEffect(() => {
     setConflicts(status?.shortcut_conflicts ?? []);
@@ -278,51 +296,66 @@ export default function SettingsView({
         </div>
       </div>
 
-      {/* Row 2: Custom Global Shortcuts */}
+      {/* Row 2: Custom Global Shortcuts with Interactive Recorder */}
       <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2">
-        <div className="flex items-center gap-1.5 font-medium text-zinc-200">
-          <Keyboard className="h-3.5 w-3.5 text-amber-400" /> 自定义全局快捷键（如 Alt+Space、Ctrl+Shift+V）
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+            <Keyboard className="h-3.5 w-3.5 text-amber-400" /> 自定义全局快捷键（点击输入框直接按下组合键录制）
+          </div>
+          <button
+            onClick={() =>
+              setSettings({
+                ...settings,
+                shortcuts: { launcher: "Alt+Space", clipboard: "Alt+V", media: "Alt+D" },
+              })
+            }
+            className="text-[11px] text-zinc-400 hover:text-amber-300"
+          >
+            恢复默认
+          </button>
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <label className="space-y-1">
-            <span className="text-[11px] text-zinc-400">启动器主面板</span>
-            <input
-              value={settings.shortcuts.launcher}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  shortcuts: { ...settings.shortcuts, launcher: e.target.value },
-                })
-              }
-              className="w-full rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-200"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] text-zinc-400">智能剪贴板</span>
-            <input
-              value={settings.shortcuts.clipboard}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  shortcuts: { ...settings.shortcuts, clipboard: e.target.value },
-                })
-              }
-              className="w-full rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-200"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] text-zinc-400">媒体处理盒</span>
-            <input
-              value={settings.shortcuts.media}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  shortcuts: { ...settings.shortcuts, media: e.target.value },
-                })
-              }
-              className="w-full rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-200"
-            />
-          </label>
+          {(
+            [
+              { field: "launcher", label: "启动器主面板" },
+              { field: "clipboard", label: "智能剪贴板" },
+              { field: "media", label: "媒体处理盒" },
+            ] as const
+          ).map(({ field, label }) => {
+            const isRec = recordingKey === field;
+            return (
+              <label key={field} className="space-y-1">
+                <span className="text-[11px] text-zinc-400">{label}</span>
+                <input
+                  readOnly
+                  value={isRec ? "请按下组合键..." : settings.shortcuts[field]}
+                  onFocus={() => setRecordingKey(field)}
+                  onBlur={() => setRecordingKey(null)}
+                  onKeyDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.key === "Escape") {
+                      setRecordingKey(null);
+                      return;
+                    }
+                    const combo = formatRecordedShortcut(e);
+                    if (combo) {
+                      setSettings({
+                        ...settings,
+                        shortcuts: { ...settings.shortcuts, [field]: combo },
+                      });
+                      setRecordingKey(null);
+                    }
+                  }}
+                  className={`w-full cursor-pointer rounded border px-2 py-1 font-mono text-[11px] focus:outline-none ${
+                    isRec
+                      ? "border-amber-400 bg-amber-500/15 text-amber-200"
+                      : "border-white/10 bg-black/40 text-zinc-200 hover:border-white/25"
+                  }`}
+                />
+              </label>
+            );
+          })}
         </div>
       </div>
 

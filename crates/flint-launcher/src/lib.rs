@@ -32,6 +32,71 @@ pub struct QuickUtilityResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptRunResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u128,
+}
+
+/// Execute a custom developer script silently (no flashing console window on Windows) and return output.
+pub fn run_script_command(
+    shell: &str,
+    script: &str,
+    working_dir: Option<&str>,
+) -> Result<ScriptRunResult, LauncherError> {
+    let start = std::time::Instant::now();
+    let mut cmd = match shell.to_lowercase().as_str() {
+        "cmd" => {
+            let mut c = Command::new("cmd");
+            c.args(["/C", script]);
+            c
+        }
+        "python" | "py" => {
+            let mut c = Command::new("python");
+            c.args(["-c", script]);
+            c
+        }
+        _ => {
+            #[cfg(windows)]
+            {
+                let mut c = Command::new("powershell");
+                c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+                c
+            }
+            #[cfg(not(windows))]
+            {
+                let mut c = Command::new("sh");
+                c.args(["-c", script]);
+                c
+            }
+        }
+    };
+
+    if let Some(dir) = working_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        if Path::new(dir).is_dir() {
+            cmd.current_dir(dir);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd.output()?;
+    let duration_ms = start.elapsed().as_millis();
+    Ok(ScriptRunResult {
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).trim_end().to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim_end().to_string(),
+        duration_ms,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebSearchEngine {
     pub keyword: String,
     pub name: String,
@@ -1189,10 +1254,84 @@ impl FileIndex {
         self.len() == 0
     }
 
+    /// Load a previously saved file index snapshot from disk (<50ms cold start for 130k+ files).
+    pub fn load_snapshot(&self, cache_path: &Path) -> usize {
+        let Ok(raw) = std::fs::read_to_string(cache_path) else {
+            return 0;
+        };
+        let mut loaded = Vec::with_capacity(65_536);
+        for line in raw.lines() {
+            let mut parts = line.splitn(4, '\t');
+            let Some(flag) = parts.next() else { continue };
+            let Some(name) = parts.next() else { continue };
+            let Some(py) = parts.next() else { continue };
+            let Some(path) = parts.next() else { continue };
+            if name.is_empty() || path.is_empty() {
+                continue;
+            }
+            let is_dir = flag == "D";
+            let parent = Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            loaded.push(IndexedFile {
+                name: name.to_string(),
+                lower_name: name.to_lowercase(),
+                path: path.to_string(),
+                lower_path: path.to_lowercase(),
+                parent,
+                is_dir,
+                pinyin_initials: py.to_string(),
+            });
+        }
+        let n = loaded.len();
+        if n > 0 {
+            if let Ok(mut guard) = self.entries.write() {
+                *guard = loaded;
+                self.count.store(n, Ordering::Relaxed);
+            }
+        }
+        n
+    }
+
+    /// Persist the current file index snapshot atomically to disk.
+    pub fn save_snapshot(&self, cache_path: &Path) {
+        let Ok(guard) = self.entries.read() else {
+            return;
+        };
+        if guard.is_empty() {
+            return;
+        }
+        let mut buf = String::with_capacity(guard.len() * 64);
+        for item in guard.iter() {
+            let flag = if item.is_dir { 'D' } else { 'F' };
+            // Strip any rare tab/newline in filenames
+            if item.path.contains('\t') || item.path.contains('\n') {
+                continue;
+            }
+            buf.push(flag);
+            buf.push('\t');
+            buf.push_str(&item.name);
+            buf.push('\t');
+            buf.push_str(&item.pinyin_initials);
+            buf.push('\t');
+            buf.push_str(&item.path);
+            buf.push('\n');
+        }
+        let tmp = cache_path.with_extension("cache.tmp");
+        if std::fs::write(&tmp, buf).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_path);
+        }
+    }
+
     /// Spawn a two-stage background indexer:
     /// Stage 1 (<200ms): User profile folders + configured workspace roots.
     /// Stage 2 (background): All fixed local drives (C:\, D:\, ...) skipping noisy system/build dirs.
-    pub fn start_background_scan(self: &Arc<Self>, workspace_roots: Vec<String>) {
+    pub fn start_background_scan(
+        self: &Arc<Self>,
+        workspace_roots: Vec<String>,
+        cache_path: Option<PathBuf>,
+    ) {
         if self.indexing.swap(true, Ordering::SeqCst) {
             return; // already indexing
         }
@@ -1226,6 +1365,7 @@ impl FileIndex {
                 }
             }
 
+            let had_snapshot = idx.len() > 0;
             let publish = |idx: &Arc<FileIndex>, items: &Vec<IndexedFile>| {
                 if let Ok(mut guard) = idx.entries.write() {
                     *guard = items.clone();
@@ -1235,9 +1375,13 @@ impl FileIndex {
 
             for (root, depth) in priority_roots {
                 walk_files_iterative(&root, depth, 50_000, &mut seen, &mut collected, |cur| {
-                    publish(&idx, cur);
+                    if !had_snapshot {
+                        publish(&idx, cur);
+                    }
                 });
-                publish(&idx, &collected);
+                if !had_snapshot {
+                    publish(&idx, &collected);
+                }
             }
 
             // Stage 2: Scan all fixed local drives (C:\, D:\, E:\, ...)
@@ -1248,9 +1392,19 @@ impl FileIndex {
                     break;
                 }
                 walk_files_iterative(&drive, 6, MAX_TOTAL_FILES, &mut seen, &mut collected, |cur| {
-                    publish(&idx, cur);
+                    if !had_snapshot {
+                        publish(&idx, cur);
+                    }
                 });
-                publish(&idx, &collected);
+                if !had_snapshot {
+                    publish(&idx, &collected);
+                }
+            }
+
+            // Final atomic swap & save snapshot for next 0.1s cold start
+            publish(&idx, &collected);
+            if let Some(ref cp) = cache_path {
+                idx.save_snapshot(cp);
             }
 
             idx.indexing.store(false, Ordering::Relaxed);
@@ -2144,13 +2298,26 @@ mod tests {
         assert_eq!(m.engine_name, "GitHub");
         assert!(m.url.contains("github.com/search?q=tauri+v2"));
 
-        // Incremental FileIndex upsert/remove
+        // Incremental FileIndex upsert/remove + snapshot persistence roundtrip
         let idx = FileIndex::new();
         let p = PathBuf::from(r"D:\Temp\flint_live_watch_test.md");
         idx.upsert_path(&p);
         assert_eq!(idx.len(), 1);
         assert_eq!(idx.search("flint_live_watch", 5).len(), 1);
+
+        let snap = std::env::temp_dir().join(format!("flint_snap_{}.cache", std::process::id()));
+        idx.save_snapshot(&snap);
+        let idx2 = FileIndex::new();
+        assert_eq!(idx2.load_snapshot(&snap), 1);
+        assert_eq!(idx2.search("flint_live_watch", 5).len(), 1);
+        let _ = std::fs::remove_file(&snap);
+
         idx.remove_path(&p);
         assert_eq!(idx.len(), 0);
+
+        // Script command execution
+        let run = run_script_command("powershell", "Write-Output 'flint-ok'", None).expect("run ps");
+        assert_eq!(run.exit_code, 0);
+        assert_eq!(run.stdout, "flint-ok");
     }
 }

@@ -176,10 +176,31 @@ export interface UpsertSnippetInput {
   category: string;
 }
 
+export interface ScriptCommand {
+  id: number;
+  title: string;
+  keyword: string | null;
+  shell: string;
+  script: string;
+  working_dir: string | null;
+  created_at: number;
+  updated_at: number;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface ScriptRunResult {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
 export interface LauncherSearchResult {
   utilities: QuickUtilityResult[];
   ports: PortInfo[];
   snippets: Snippet[];
+  scripts?: ScriptCommand[];
   apps: AppEntry[];
   projects: GitProject[];
   files: FileEntry[];

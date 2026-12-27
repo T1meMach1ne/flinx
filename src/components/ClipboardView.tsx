@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   BookmarkPlus,
+  Check,
   Code2,
   Copy,
+  Edit3,
   Eye,
   EyeOff,
   FileText,
@@ -75,6 +77,7 @@ export default function ClipboardView({
   const [showRedacted, setShowRedacted] = useState(false);
   const [transforms, setTransforms] = useState<TransformOption[]>([]);
   const [transformedOutput, setTransformedOutput] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState<string | null>(null);
   const [imageMeta, setImageMeta] = useState<ImageMetadata | null>(null);
   const [saveSnippetItem, setSaveSnippetItem] = useState<ClipboardItem | null>(null);
   const [snipTitle, setSnipTitle] = useState("");
@@ -119,6 +122,7 @@ export default function ClipboardView({
 
   useEffect(() => {
     setTransformedOutput(null);
+    setEditingContent(null);
     setShowRedacted(privacyMask);
     setImageMeta(null);
 
@@ -164,7 +168,7 @@ export default function ClipboardView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (saveSnippetItem) return;
+      if (saveSnippetItem || editingContent !== null) return;
       if (ctxMenu && e.key === "Escape") {
         e.preventDefault();
         setCtxMenu(null);
@@ -184,7 +188,7 @@ export default function ClipboardView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [items.length, selected, handlePaste, saveSnippetItem, ctxMenu]);
+  }, [items.length, selected, handlePaste, saveSnippetItem, editingContent, ctxMenu]);
 
   const handleTogglePrivacyMask = async () => {
     const next = !privacyMask;
@@ -437,6 +441,21 @@ export default function ClipboardView({
                         <ShieldCheck className="h-3 w-3" /> 脱敏
                       </button>
                       <button
+                        onClick={() =>
+                          setEditingContent((cur) =>
+                            cur !== null ? null : selected.content
+                          )
+                        }
+                        title="内联编辑后再粘贴"
+                        className={`rounded-md p-1 transition ${
+                          editingContent !== null
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "text-zinc-400 hover:bg-white/8 hover:text-amber-300"
+                        }`}
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
                         onClick={() => openSaveAsSnippet(selected)}
                         title="存为快捷片段"
                         className="rounded-md p-1 text-zinc-400 hover:bg-white/8 hover:text-amber-300"
@@ -509,6 +528,36 @@ export default function ClipboardView({
                   ) : (
                     <span className="text-xs text-zinc-500">图片预览加载中或文件已移除</span>
                   )}
+                </div>
+              ) : editingContent !== null ? (
+                <div className="flex min-h-[120px] flex-1 flex-col gap-1.5">
+                  <textarea
+                    value={editingContent}
+                    onChange={(e) => setEditingContent(e.target.value)}
+                    className="min-h-[100px] flex-1 resize-none rounded-xl border border-amber-500/40 bg-black/45 p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      onClick={() => setEditingContent(null)}
+                      className="rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/10"
+                    >
+                      取消
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await invoke("copy_text", {
+                          text: editingContent,
+                          redact: false,
+                          autoPaste: true,
+                        });
+                        setEditingContent(null);
+                        onNotify("已粘贴编辑后的内容");
+                      }}
+                      className="flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400"
+                    >
+                      <Check className="h-3 w-3" /> 粘贴修改稿
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <pre className="min-h-[120px] flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/8 bg-black/35 p-3 font-mono text-xs leading-relaxed text-zinc-200 select-text">

@@ -4,14 +4,16 @@ use flint_clipboard::{
     write_image_file_to_clipboard, write_text_to_clipboard, CapturedClipboard, CustomRedactRule,
     RedactResult, TransformAction, TransformOption,
 };
-use flint_db::{ClipboardItem, DbStats, FlintDb, Snippet, UpsertSnippetInput};
+use flint_db::{
+    ClipboardItem, DbStats, FlintDb, ScriptCommand, Snippet, UpsertScriptInput, UpsertSnippetInput,
+};
 use flint_launcher::{
     compute_pinyin, current_unix_timestamp, default_web_search_engines, evaluate_inline_query,
     expand_snippet_template, extract_file_icon_data_url, generate_password, generate_uuid_v4,
     kill_process_by_pid, launch_as_admin, launch_path, list_listening_ports, listary_match,
     local_ip_address, match_web_search_keyword, open_path_in_terminal, open_project_with,
-    scan_git_projects, scan_installed_apps, AppEntry, FileEntry, FileIndex, GitProject, PortInfo,
-    QuickUtilityResult, WebSearchEngine, WebSearchMatch,
+    run_script_command, scan_git_projects, scan_installed_apps, AppEntry, FileEntry, FileIndex,
+    GitProject, PortInfo, QuickUtilityResult, ScriptRunResult, WebSearchEngine, WebSearchMatch,
 };
 use flint_media::{
     capabilities as media_capabilities, inspect_image, process_image, run_offline_ocr,
@@ -105,6 +107,7 @@ struct AppState {
     settings: Arc<Mutex<FlintSettings>>,
     ignore_hash: Arc<Mutex<Option<String>>>,
     images_dir: PathBuf,
+    file_cache_path: PathBuf,
     portable_mode: bool,
     apps_cache: Mutex<Vec<AppEntry>>,
     projects_cache: Mutex<Vec<GitProject>>,
@@ -151,10 +154,19 @@ struct ScoredSnippet {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ScoredScript {
+    #[serde(flatten)]
+    script_cmd: ScriptCommand,
+    score: i32,
+    matched_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct LauncherSearchResult {
     utilities: Vec<QuickUtilityResult>,
     ports: Vec<PortInfo>,
     snippets: Vec<ScoredSnippet>,
+    scripts: Vec<ScoredScript>,
     apps: Vec<AppEntry>,
     projects: Vec<GitProject>,
     files: Vec<FileEntry>,
@@ -744,6 +756,7 @@ fn launcher_query(
             utilities: Vec::new(),
             ports: Vec::new(),
             snippets: Vec::new(),
+            scripts: Vec::new(),
             apps: Vec::new(),
             projects: Vec::new(),
             files,
@@ -759,6 +772,7 @@ fn launcher_query(
             utilities: Vec::new(),
             ports: Vec::new(),
             snippets: Vec::new(),
+            scripts: Vec::new(),
             apps: Vec::new(),
             projects: Vec::new(),
             files,
@@ -782,13 +796,44 @@ fn launcher_query(
         Vec::new()
     };
 
-    let (boosts, raw_snippets) = {
+    let (boosts, raw_snippets, raw_scripts) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let boosts = db
             .get_frecency_boosts(if q.is_empty() { None } else { Some(q) })
             .unwrap_or_default();
         let all = db.list_snippets(None).unwrap_or_default();
-        (boosts, all)
+        let scripts = db.list_scripts().unwrap_or_default();
+        (boosts, all, scripts)
+    };
+
+    let scripts: Vec<ScoredScript> = if q.is_empty() {
+        raw_scripts
+            .into_iter()
+            .take(4)
+            .map(|script_cmd| ScoredScript {
+                script_cmd,
+                score: 0,
+                matched_indices: Vec::new(),
+            })
+            .collect()
+    } else {
+        let mut scored: Vec<ScoredScript> = raw_scripts
+            .into_iter()
+            .filter_map(|sc| {
+                let (py_full, py_init) = compute_pinyin(&sc.title);
+                let kw = sc.keyword.as_deref().unwrap_or("");
+                let m = listary_match(q, &sc.title, &py_full, &py_init, kw)?;
+                let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
+                Some(ScoredScript {
+                    score: m.score + boost + 30,
+                    matched_indices: m.matched_indices,
+                    script_cmd: sc,
+                })
+            })
+            .collect();
+        scored.sort_by(|a, b| b.score.cmp(&a.score));
+        scored.truncate(6);
+        scored
     };
 
     let snippets: Vec<ScoredSnippet> = if q.is_empty() {
@@ -949,6 +994,7 @@ fn launcher_query(
         utilities,
         ports,
         snippets,
+        scripts,
         apps,
         projects,
         files,
@@ -956,6 +1002,49 @@ fn launcher_query(
         indexed_files,
         indexing_files,
     })
+}
+
+#[tauri::command]
+fn list_scripts(state: State<'_, AppState>) -> Result<Vec<ScriptCommand>, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.list_scripts().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_script(
+    state: State<'_, AppState>,
+    input: UpsertScriptInput,
+) -> Result<ScriptCommand, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.upsert_script(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_script(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.delete_script(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn execute_script(
+    state: State<'_, AppState>,
+    id: i64,
+    query: Option<String>,
+) -> Result<ScriptRunResult, String> {
+    let sc = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let _ = db.record_launch(&format!("script:{id}"), query.as_deref());
+        db.get_script(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "脚本命令不存在".to_string())?
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        run_script_command(&sc.shell, &sc.script, sc.working_dir.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -967,7 +1056,9 @@ fn refresh_launcher_index(state: State<'_, AppState>) -> Result<(usize, usize), 
         .map(|s| s.workspace_roots.clone())
         .unwrap_or_default();
     let projects = scan_git_projects(&roots);
-    state.file_index.start_background_scan(roots);
+    state
+        .file_index
+        .start_background_scan(roots, Some(state.file_cache_path.clone()));
     let counts = (apps.len(), projects.len());
     if let Ok(mut ac) = state.apps_cache.lock() {
         *ac = apps;
@@ -1388,6 +1479,7 @@ pub fn run() {
             let (data_dir, portable_mode) = resolve_data_dir(app)?;
             let db_path = data_dir.join("flint.db");
             let images_dir = data_dir.join("images");
+            let file_cache_path = data_dir.join("file_index.cache");
             std::fs::create_dir_all(&images_dir)?;
 
             let db = FlintDb::open(&db_path)?;
@@ -1396,7 +1488,12 @@ pub fn run() {
             let initial_apps = scan_installed_apps();
             let initial_projects = scan_git_projects(&initial_settings.workspace_roots);
             let file_index = Arc::new(FileIndex::new());
-            file_index.start_background_scan(initial_settings.workspace_roots.clone());
+            // Load cached snapshot synchronously (<50ms) for instant cold-start local file search!
+            let _ = file_index.load_snapshot(&file_cache_path);
+            file_index.start_background_scan(
+                initial_settings.workspace_roots.clone(),
+                Some(file_cache_path.clone()),
+            );
             file_index.start_live_watcher(initial_settings.workspace_roots.clone());
 
             let initial_shortcuts = initial_settings.shortcuts.clone();
@@ -1411,6 +1508,7 @@ pub fn run() {
                 settings: Arc::clone(&settings_arc),
                 ignore_hash: Arc::clone(&ignore_hash),
                 images_dir: images_dir.clone(),
+                file_cache_path,
                 portable_mode,
                 apps_cache: Mutex::new(initial_apps),
                 projects_cache: Mutex::new(initial_projects),
@@ -1483,6 +1581,10 @@ pub fn run() {
             upsert_snippet,
             delete_snippet,
             paste_snippet,
+            list_scripts,
+            upsert_script,
+            delete_script,
+            execute_script,
             inspect_media_file,
             load_clipboard_image_for_media,
             pick_image_files,

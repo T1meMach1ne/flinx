@@ -54,6 +54,28 @@ pub struct UpsertSnippetInput {
     pub category: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptCommand {
+    pub id: i64,
+    pub title: String,
+    pub keyword: Option<String>,
+    pub shell: String,
+    pub script: String,
+    pub working_dir: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertScriptInput {
+    pub id: Option<i64>,
+    pub title: String,
+    pub keyword: Option<String>,
+    pub shell: String,
+    pub script: String,
+    pub working_dir: Option<String>,
+}
+
 pub struct FlintDb {
     conn: Connection,
     path: String,
@@ -77,6 +99,7 @@ impl FlintDb {
         };
         db.migrate()?;
         db.seed_default_snippets()?;
+        db.seed_default_scripts()?;
         Ok(db)
     }
 
@@ -154,6 +177,17 @@ impl FlintDb {
                 last_used_at INTEGER NOT NULL,
                 PRIMARY KEY (query, target_key)
             );
+
+            CREATE TABLE IF NOT EXISTS scripts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                keyword TEXT UNIQUE,
+                shell TEXT NOT NULL DEFAULT 'powershell',
+                script TEXT NOT NULL,
+                working_dir TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             "#,
         )?;
         Ok(())
@@ -205,6 +239,50 @@ impl FlintDb {
             }
         }
         self.set_setting("defaults_seeded", "1")?;
+        Ok(())
+    }
+
+    pub fn seed_default_scripts(&self) -> Result<(), DbError> {
+        let seeded: Option<String> = self.get_setting("scripts_seeded")?;
+        if seeded.is_some() {
+            return Ok(());
+        }
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM scripts", [], |r| r.get(0))?;
+        if count == 0 {
+            let defaults = [
+                (
+                    "本机公网 IP 查询",
+                    Some("pubip"),
+                    "powershell",
+                    "(Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 5).ip",
+                ),
+                (
+                    "系统运行时间与磁盘概览",
+                    Some("sysinfo"),
+                    "powershell",
+                    "Get-PSDrive -PSProvider FileSystem | ForEach-Object { \"{0}:\\ 可用 {1} GB / 已用 {2} GB\" -f $_.Name, [math]::Round($_.Free/1GB,1), [math]::Round($_.Used/1GB,1) }",
+                ),
+                (
+                    "当前目录 Git 状态",
+                    Some("gst"),
+                    "powershell",
+                    "git status -sb",
+                ),
+            ];
+            for (title, kw, shell, script) in defaults {
+                let _ = self.upsert_script(UpsertScriptInput {
+                    id: None,
+                    title: title.to_string(),
+                    keyword: kw.map(|s| s.to_string()),
+                    shell: shell.to_string(),
+                    script: script.to_string(),
+                    working_dir: None,
+                });
+            }
+        }
+        self.set_setting("scripts_seeded", "1")?;
         Ok(())
     }
 
@@ -670,6 +748,113 @@ impl FlintDb {
 
         Ok(boosts)
     }
+
+    // ---- Custom Script Commands ----
+
+    pub fn upsert_script(&self, input: UpsertScriptInput) -> Result<ScriptCommand, DbError> {
+        let now = Utc::now().timestamp_millis();
+        let keyword = input
+            .keyword
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        let shell = if input.shell.trim().is_empty() {
+            "powershell".to_string()
+        } else {
+            input.shell.trim().to_lowercase()
+        };
+        let working_dir = input
+            .working_dir
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+
+        let id = if let Some(existing_id) = input.id {
+            self.conn.execute(
+                r#"
+                UPDATE scripts
+                SET title = ?1, keyword = ?2, shell = ?3, script = ?4, working_dir = ?5, updated_at = ?6
+                WHERE id = ?7
+                "#,
+                params![
+                    input.title.trim(),
+                    keyword,
+                    shell,
+                    input.script,
+                    working_dir,
+                    now,
+                    existing_id
+                ],
+            )?;
+            existing_id
+        } else {
+            self.conn.execute(
+                r#"
+                INSERT INTO scripts (title, keyword, shell, script, working_dir, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                "#,
+                params![input.title.trim(), keyword, shell, input.script, working_dir, now],
+            )?;
+            self.conn.last_insert_rowid()
+        };
+
+        let row = self.conn.query_row(
+            r#"
+            SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+            FROM scripts WHERE id = ?1
+            "#,
+            params![id],
+            row_to_script,
+        )?;
+        Ok(row)
+    }
+
+    pub fn list_scripts(&self) -> Result<Vec<ScriptCommand>, DbError> {
+        let mut out = Vec::new();
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+            FROM scripts
+            ORDER BY updated_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], row_to_script)?;
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_script(&self, id: i64) -> Result<Option<ScriptCommand>, DbError> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+                FROM scripts WHERE id = ?1
+                "#,
+                params![id],
+                row_to_script,
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn delete_script(&self, id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM scripts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+fn row_to_script(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScriptCommand> {
+    Ok(ScriptCommand {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        keyword: r.get(2)?,
+        shell: r.get(3)?,
+        script: r.get(4)?,
+        working_dir: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
 }
 
 fn row_to_clipboard_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {

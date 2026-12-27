@@ -34,6 +34,8 @@ import type {
   LauncherSearchResult,
   PortInfo,
   QuickUtilityResult,
+  ScriptCommand,
+  ScriptRunResult,
   Snippet,
 } from "../types/flint";
 
@@ -48,7 +50,7 @@ type BuiltinCmd = {
   title: string;
   subtitle: string;
   keywords: string;
-  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "new_snippet" | "refresh";
+  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "new_snippet" | "new_script" | "refresh";
 };
 
 const BUILTIN_COMMANDS: BuiltinCmd[] = [
@@ -95,6 +97,13 @@ const BUILTIN_COMMANDS: BuiltinCmd[] = [
     icon: "new_snippet",
   },
   {
+    id: "new_script",
+    title: "新建自定义脚本命令",
+    subtitle: "注册 PowerShell / CMD / Python 命令并在面板内看输出",
+    keywords: "script command shell powershell python 新建 脚本",
+    icon: "new_script",
+  },
+  {
     id: "refresh",
     title: "刷新应用、文件与 Git 索引",
     subtitle: "重新扫描开始菜单、桌面、注册表与全盘文件",
@@ -110,6 +119,7 @@ type UnifiedItem =
   | { kind: "project"; id: string; section: string; score: number; data: GitProject }
   | { kind: "file"; id: string; section: string; score: number; data: FileEntry }
   | { kind: "snippet"; id: string; section: string; score: number; data: Snippet }
+  | { kind: "script"; id: string; section: string; score: number; data: ScriptCommand }
   | { kind: "builtin"; id: string; section: string; score: number; data: BuiltinCmd }
   | {
       kind: "web";
@@ -207,6 +217,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   const [snipKeyword, setSnipKeyword] = useState("");
   const [snipCategory, setSnipCategory] = useState("dev");
   const [snipBody, setSnipBody] = useState("");
+  const [showScriptForm, setShowScriptForm] = useState(false);
+  const [editingScriptId, setEditingScriptId] = useState<number | null>(null);
+  const [scriptTitle, setScriptTitle] = useState("");
+  const [scriptKeyword, setScriptKeyword] = useState("");
+  const [scriptShell, setScriptShell] = useState("powershell");
+  const [scriptBody, setScriptBody] = useState("");
+  const [scriptOutput, setScriptOutput] = useState<{
+    title: string;
+    result: ScriptRunResult;
+  } | null>(null);
+  const [runningScript, setRunningScript] = useState(false);
   const [lastGenerated, setLastGenerated] = useState<QuickUtilityResult | null>(null);
   const [menuState, setMenuState] = useState<{
     item: UnifiedItem;
@@ -350,6 +371,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             data: s,
           });
         }
+        for (const sc of data.scripts ?? []) {
+          ranked.push({
+            kind: "script",
+            id: `script-${sc.id}`,
+            section: "最佳匹配",
+            score: sc.score ?? 0,
+            data: sc,
+          });
+        }
         ranked.sort((a, b) => b.score - a.score);
         list.push(...ranked.slice(0, 18));
       } else {
@@ -369,6 +399,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             section: "Git 工作区",
             score: proj.score ?? 0,
             data: proj,
+          });
+        }
+        for (const sc of data.scripts ?? []) {
+          list.push({
+            kind: "script",
+            id: `script-${sc.id}`,
+            section: "自定义脚本",
+            score: sc.score ?? 0,
+            data: sc,
           });
         }
         for (const s of data.snippets) {
@@ -495,6 +534,25 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 : `已展开并粘贴「${item.data.title}」`
             );
             break;
+          case "script": {
+            setRunningScript(true);
+            onNotify(`正在执行「${item.data.title}」...`);
+            try {
+              const result = await invoke<ScriptRunResult>("execute_script", {
+                id: item.data.id,
+                query: qOpt,
+              });
+              setScriptOutput({ title: item.data.title, result });
+              onNotify(
+                result.exit_code === 0
+                  ? `执行完成 (${result.duration_ms}ms)`
+                  : `脚本退出码 ${result.exit_code}`
+              );
+            } finally {
+              setRunningScript(false);
+            }
+            break;
+          }
           case "builtin": {
             const id = item.data.id;
             if (id === "uuid") {
@@ -524,7 +582,16 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               setSnipKeyword("");
               setSnipCategory("dev");
               setSnipBody("");
+              setShowScriptForm(false);
               setShowSnippetForm(true);
+            } else if (id === "new_script") {
+              setEditingScriptId(null);
+              setScriptTitle("");
+              setScriptKeyword("");
+              setScriptShell("powershell");
+              setScriptBody("");
+              setShowSnippetForm(false);
+              setShowScriptForm(true);
             } else if (id === "refresh") {
               const [appsCount, projCount] = await invoke<[number, number]>(
                 "refresh_launcher_index"
@@ -753,6 +820,48 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             },
           ];
 
+        case "script":
+          return [
+            {
+              id: "run_script",
+              label: "立即运行脚本",
+              shortcut: "Enter",
+              icon: Terminal,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "edit_script",
+              label: "编辑脚本",
+              icon: Edit3,
+              run: () => {
+                setEditingScriptId(item.data.id);
+                setScriptTitle(item.data.title);
+                setScriptKeyword(item.data.keyword ?? "");
+                setScriptShell(item.data.shell);
+                setScriptBody(item.data.script);
+                setShowSnippetForm(false);
+                setShowScriptForm(true);
+              },
+            },
+            {
+              id: "copy_script",
+              label: "复制脚本内容",
+              icon: Copy,
+              run: () => copyValue(item.data.script, "脚本"),
+            },
+            {
+              id: "delete_script",
+              label: "删除脚本",
+              danger: true,
+              icon: Trash2,
+              run: async () => {
+                await invoke("delete_script", { id: item.data.id });
+                onNotify(`已删除脚本「${item.data.title}」`);
+                fetchLauncher();
+              },
+            },
+          ];
+
         case "port":
           return [
             {
@@ -828,7 +937,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   // Keyboard navigation for BOTH Context Menu and Main List
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSnippetForm) return;
+      if (showSnippetForm || showScriptForm) return;
 
       // Context menu keyboard handling
       if (menuState && menuActions.length > 0) {
@@ -921,11 +1030,40 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     selectedIdx,
     executeItem,
     showSnippetForm,
+    showScriptForm,
     menuState,
     menuActions,
     openContextMenu,
     copyValue,
   ]);
+
+  const handleSaveScript = async () => {
+    if (!scriptTitle.trim() || !scriptBody.trim()) {
+      onNotify("请填写脚本标题和命令内容");
+      return;
+    }
+    try {
+      await invoke("upsert_script", {
+        input: {
+          id: editingScriptId,
+          title: scriptTitle.trim(),
+          keyword: scriptKeyword.trim() || null,
+          shell: scriptShell,
+          script: scriptBody,
+          working_dir: null,
+        },
+      });
+      setEditingScriptId(null);
+      setScriptTitle("");
+      setScriptKeyword("");
+      setScriptBody("");
+      setShowScriptForm(false);
+      onNotify(editingScriptId ? "脚本已更新" : "脚本命令已保存");
+      fetchLauncher();
+    } catch (e) {
+      onNotify(String(e));
+    }
+  };
 
   const handleSaveSnippet = async () => {
     if (!snipTitle.trim() || !snipBody.trim()) {
@@ -971,6 +1109,8 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return { primary: "↵ 打开", secondary: "⇧↵ 定位文件夹" };
       case "snippet":
         return { primary: "↵ 展开粘贴", secondary: "⇧↵ 仅复制" };
+      case "script":
+        return { primary: "↵ 运行脚本", secondary: null };
       case "builtin":
         return { primary: "↵ 执行命令", secondary: null };
       case "web":
@@ -1039,6 +1179,113 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               {editingSnippetId ? "更新片段" : "保存片段"}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Inline Custom Script Creation / Edit Drawer */}
+      {showScriptForm && (
+        <div className="border-b border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium text-emerald-200">
+            <span>{editingScriptId ? "编辑自定义脚本" : "新建自定义脚本命令"}</span>
+            <button
+              onClick={() => {
+                setShowScriptForm(false);
+                setEditingScriptId(null);
+              }}
+              className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+            >
+              取消
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              value={scriptTitle}
+              onChange={(e) => setScriptTitle(e.target.value)}
+              placeholder="标题，如清理临时缓存"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+            />
+            <input
+              value={scriptKeyword}
+              onChange={(e) => setScriptKeyword(e.target.value)}
+              placeholder="触发词（可选），如 clean"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+            />
+            <select
+              value={scriptShell}
+              onChange={(e) => setScriptShell(e.target.value)}
+              className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+            >
+              <option value="powershell">PowerShell</option>
+              <option value="cmd">CMD</option>
+              <option value="python">Python</option>
+            </select>
+          </div>
+          <textarea
+            value={scriptBody}
+            onChange={(e) => setScriptBody(e.target.value)}
+            rows={2}
+            placeholder="输入脚本命令..."
+            className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+          />
+          <div className="flex justify-end">
+            <button
+              onClick={handleSaveScript}
+              className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              {editingScriptId ? "更新脚本" : "保存脚本"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Script Execution Output Panel */}
+      {(runningScript || scriptOutput) && (
+        <div className="border-b border-emerald-500/25 bg-black/45 px-4 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <div className="flex items-center gap-2">
+              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="font-medium text-zinc-200">
+                {runningScript ? "正在执行脚本..." : scriptOutput?.title}
+              </span>
+              {scriptOutput && !runningScript && (
+                <span
+                  className={`rounded px-1.5 py-0.2 font-mono text-[10px] ${
+                    scriptOutput.result.exit_code === 0
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-red-500/20 text-red-300"
+                  }`}
+                >
+                  exit {scriptOutput.result.exit_code} · {scriptOutput.result.duration_ms}ms
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {scriptOutput && (
+                <button
+                  onClick={() =>
+                    copyValue(
+                      scriptOutput.result.stdout || scriptOutput.result.stderr,
+                      "脚本输出"
+                    )
+                  }
+                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/15"
+                >
+                  复制输出
+                </button>
+              )}
+              <button
+                onClick={() => setScriptOutput(null)}
+                className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+          {scriptOutput && !runningScript && (
+            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/50 p-2 font-mono text-[11px] text-zinc-200 select-text">
+              {scriptOutput.result.stdout || scriptOutput.result.stderr || "（无输出）"}
+            </pre>
+          )}
         </div>
       )}
 
@@ -1256,6 +1503,35 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       </>
                     )}
 
+                    {item.kind === "script" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
+                          <Terminal className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            {item.data.keyword && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
+                                {item.data.keyword}
+                              </span>
+                            )}
+                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-[10px] uppercase text-zinc-400">
+                              {item.data.shell}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[10px] text-zinc-500">
+                            {item.data.script}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
                     {item.kind === "port" && (
                       <>
                         <div className="flex h-7 w-14 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/12 font-mono text-[11px] font-semibold text-emerald-300">
@@ -1283,6 +1559,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           {item.data.icon === "ip" && <Wifi className="h-3.5 w-3.5 text-violet-300" />}
                           {item.data.icon === "ports" && <Network className="h-3.5 w-3.5 text-emerald-300" />}
                           {item.data.icon === "new_snippet" && <Plus className="h-3.5 w-3.5 text-amber-300" />}
+                          {item.data.icon === "new_script" && <Terminal className="h-3.5 w-3.5 text-emerald-300" />}
                           {item.data.icon === "refresh" && <RefreshCw className="h-3.5 w-3.5 text-zinc-300" />}
                         </div>
                         <div className="min-w-0 flex-1">
@@ -1315,6 +1592,35 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                   {/* Right quick actions + more menu trigger + Alt+1..9 */}
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {item.kind === "script" && (
+                      <>
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
+                          <Terminal className="h-3.5 w-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.title}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            {item.data.keyword && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
+                                {item.data.keyword}
+                              </span>
+                            )}
+                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-[10px] uppercase text-zinc-400">
+                              {item.data.shell}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[10px] text-zinc-500">
+                            {item.data.script}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
                     {item.kind === "port" && (
                       <button
                         onClick={(e) => {
