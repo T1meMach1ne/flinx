@@ -351,10 +351,10 @@ export default function ClipboardView({
         )}
       </AnimatePresence>
 
-      {/* Two-pane body */}
+      {/* Two-pane asymmetric 40/60 master-detail layout */}
       <div className="flex min-h-0 flex-1">
-        {/* Left List */}
-        <div className="flint-scroll-mask w-[46%] overflow-y-auto border-r border-white/8 p-2 space-y-1">
+        {/* Left Master List */}
+        <div className="flint-scroll-mask w-[41%] overflow-y-auto border-r border-white/[0.075] p-2.5 space-y-1">
           {items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-zinc-500">
               <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -388,18 +388,23 @@ export default function ClipboardView({
                     setSelectedIdx(idx);
                     openRowContextMenu(item, e.clientX, e.clientY);
                   }}
-                  className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
-                    active
-                      ? "bg-amber-500/15 ring-1 ring-amber-500/35"
-                      : "hover:bg-white/[0.04]"
-                  }`}
+                  className="flint-pressable group relative flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-2 text-left"
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="clipboard-active-row"
+                      transition={{ type: "spring", bounce: 0, duration: 0.2 }}
+                      className="pointer-events-none absolute inset-0 rounded-[11px] bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                    >
+                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500" />
+                    </motion.span>
+                  )}
                   <KindIcon
-                    className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                    className={`relative z-10 mt-0.5 h-3.5 w-3.5 shrink-0 ${
                       active ? "text-amber-300" : "text-zinc-500"
                     }`}
                   />
-                  <div className="min-w-0 flex-1">
+                  <div className="relative z-10 min-w-0 flex-1">
                     <div className="truncate text-xs text-zinc-200">{shownPreview}</div>
                     <div className="mt-0.5 flex items-center gap-2 text-[10px] text-zinc-500">
                       {item.pinned && <Pin className="h-2.5 w-2.5 text-amber-400" />}
@@ -420,8 +425,8 @@ export default function ClipboardView({
           )}
         </div>
 
-        {/* Right Detail & Actions */}
-        <div className="flex min-w-0 flex-1 flex-col p-3 overflow-y-auto">
+        {/* Right Detail Inspector */}
+        <div className="flex min-w-0 flex-1 flex-col bg-white/[0.012] p-3.5 overflow-y-auto">
           {!selected ? (
             <div className="flex h-full items-center justify-center text-xs text-zinc-600">
               选择左侧任意记录查看详情与快捷操作（支持右键菜单）

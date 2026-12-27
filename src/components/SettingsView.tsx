@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { motion } from "motion/react";
 import {
   AlertTriangle,
   Globe,
@@ -23,6 +24,36 @@ interface SettingsViewProps {
   status: AppStatus | null;
   onNotify: (msg: string) => void;
   onRefreshStatus: () => void;
+}
+
+function AppleSwitch({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`flint-pressable relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] transition-colors ${
+        checked
+          ? "bg-amber-500 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)]"
+          : "bg-white/14 shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]"
+      }`}
+    >
+      <motion.span
+        layout
+        transition={{ type: "spring", bounce: 0, duration: 0.22 }}
+        className={`block h-4 w-4 rounded-full bg-white shadow-sm ${
+          checked ? "ml-auto" : "mr-auto"
+        }`}
+      />
+    </button>
+  );
 }
 
 export default function SettingsView({
@@ -185,7 +216,7 @@ export default function SettingsView({
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-3.5 text-xs">
+    <div className="flint-scroll-mask h-full overflow-y-auto px-5 py-4 space-y-4 text-xs">
       {/* Shortcut Conflict Banner */}
       {conflicts.length > 0 && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/12 p-3 text-amber-200 space-y-1">
@@ -202,86 +233,97 @@ export default function SettingsView({
       )}
 
       {/* Row 1: General + Theme & Storage */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2.5">
-          <div className="font-medium text-zinc-200">基础与外观</div>
-          <label className="flex items-center justify-between cursor-pointer text-zinc-400">
-            <span>开机静默自启（缩在托盘）</span>
-            <input
-              type="checkbox"
-              checked={settings.autostart}
-              onChange={(e) => setSettings({ ...settings, autostart: e.target.checked })}
-              className="accent-amber-500"
-            />
-          </label>
-          <label className="flex items-center justify-between cursor-pointer text-zinc-400">
-            <span>剪贴板默认隐私遮罩</span>
-            <input
-              type="checkbox"
-              checked={settings.privacy_mask}
-              onChange={(e) => setSettings({ ...settings, privacy_mask: e.target.checked })}
-              className="accent-amber-500"
-            />
-          </label>
-          <div className="flex items-center justify-between text-zinc-400">
-            <span>界面主题</span>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: "dark", label: "深色", icon: Moon },
-                  { id: "light", label: "浅色", icon: Sun },
-                  { id: "system", label: "跟随系统", icon: null },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setSettings({ ...settings, theme: t.id })}
-                  className={`rounded-md px-2 py-0.5 text-[11px] transition ${
-                    settings.theme === t.id
-                      ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-                      : "bg-white/5 text-zinc-400 hover:bg-white/10"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
+      <div className="grid grid-cols-2 gap-3.5">
+        <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
+          <div className="flint-section-label text-zinc-400">基础与外观</div>
+          <div className="divide-y divide-white/[0.06]">
+            <div className="flex items-center justify-between py-2 first:pt-0.5 text-zinc-300">
+              <span>开机静默自启（缩在托盘）</span>
+              <AppleSwitch
+                checked={settings.autostart}
+                onChange={(v) => setSettings({ ...settings, autostart: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between py-2 text-zinc-300">
+              <span>剪贴板默认隐私遮罩</span>
+              <AppleSwitch
+                checked={settings.privacy_mask}
+                onChange={(v) => setSettings({ ...settings, privacy_mask: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between py-2 text-zinc-300">
+              <span>界面主题</span>
+              <div className="flint-segmented inline-flex items-center gap-0.5 rounded-lg p-0.5">
+                {(
+                  [
+                    { id: "dark", label: "深色", icon: Moon },
+                    { id: "light", label: "浅色", icon: Sun },
+                    { id: "system", label: "系统", icon: null },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setSettings({ ...settings, theme: t.id })}
+                    className={`flint-pressable rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      settings.theme === t.id
+                        ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35"
+                        : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between pt-2 text-zinc-300">
+              <span>剪贴板历史上限</span>
+              <input
+                type="number"
+                min={20}
+                max={5000}
+                value={settings.max_history}
+                onChange={(e) =>
+                  setSettings({ ...settings, max_history: Number(e.target.value) || 300 })
+                }
+                className="w-20 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-right font-mono text-zinc-200 tabular-nums focus:border-amber-400/50 focus:outline-none"
+              />
             </div>
           </div>
-          <label className="flex items-center justify-between text-zinc-400">
-            <span>剪贴板历史上限</span>
-            <input
-              type="number"
-              min={20}
-              max={5000}
-              value={settings.max_history}
-              onChange={(e) =>
-                setSettings({ ...settings, max_history: Number(e.target.value) || 300 })
-              }
-              className="w-20 rounded border border-white/10 bg-black/40 px-2 py-0.5 text-right text-zinc-200"
-            />
-          </label>
         </div>
 
-        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-zinc-200">存储与实时索引</span>
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] ${
-                settings.portable_mode
-                  ? "bg-emerald-500/20 text-emerald-300"
-                  : "bg-white/8 text-zinc-400"
-              }`}
-            >
-              {settings.portable_mode ? "便携模式" : "标准模式"}
-            </span>
-          </div>
-          <div className="text-[11px] text-zinc-400 space-y-1">
-            <div>
-              剪贴板 {status?.db.clipboard_count ?? 0} 条 · 片段 {status?.db.snippet_count ?? 0} 条
+        <div className="flint-card flex flex-col justify-between rounded-2xl p-3.5 space-y-2">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="flint-section-label text-zinc-400">存储与实时索引</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  settings.portable_mode
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-white/8 text-zinc-400"
+                }`}
+              >
+                {settings.portable_mode ? "便携模式" : "标准模式"}
+              </span>
             </div>
-            <div>
-              应用 {status?.indexed_apps ?? 0} · Git {status?.indexed_projects ?? 0} · 本地文件{" "}
-              {(status?.indexed_files ?? 0).toLocaleString()}
+            <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
+              <div className="rounded-xl bg-black/30 px-2 py-2">
+                <div className="text-[14px] font-semibold text-zinc-100">
+                  {status?.indexed_apps ?? 0}
+                </div>
+                <div className="text-[10px] text-zinc-500">应用</div>
+              </div>
+              <div className="rounded-xl bg-black/30 px-2 py-2">
+                <div className="text-[14px] font-semibold text-zinc-100">
+                  {status?.indexed_projects ?? 0}
+                </div>
+                <div className="text-[10px] text-zinc-500">Git 仓库</div>
+              </div>
+              <div className="rounded-xl bg-black/30 px-2 py-2">
+                <div className="text-[14px] font-semibold text-amber-300">
+                  {(status?.indexed_files ?? 0).toLocaleString()}
+                </div>
+                <div className="text-[10px] text-zinc-500">本地文件</div>
+              </div>
             </div>
             <div className="truncate text-[10px] text-zinc-500" title={status?.db.db_path}>
               DB: {status?.db.db_path ?? "本地 SQLite"}
@@ -289,15 +331,15 @@ export default function SettingsView({
           </div>
           <button
             onClick={handleClearUnpinned}
-            className="mt-1 flex items-center gap-1 rounded-lg bg-red-500/15 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/25"
+            className="flint-pressable flex w-fit items-center gap-1.5 rounded-lg bg-red-500/14 px-2.5 py-1.5 text-[11px] font-medium text-red-300 hover:bg-red-500/24"
           >
-            <Trash2 className="h-3 w-3" /> 清空未置顶剪贴板历史
+            <Trash2 className="h-3.5 w-3.5" /> 清空未置顶剪贴板历史
           </button>
         </div>
       </div>
 
       {/* Row 2: Custom Global Shortcuts with Interactive Recorder */}
-      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2">
+      <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-medium text-zinc-200">
             <Keyboard className="h-3.5 w-3.5 text-amber-400" /> 自定义全局快捷键（点击输入框直接按下组合键录制）
@@ -360,7 +402,7 @@ export default function SettingsView({
       </div>
 
       {/* Row 3: Custom Web Search Keywords (Listary style) */}
-      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2">
+      <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center gap-1.5 font-medium text-zinc-200">
           <Globe className="h-3.5 w-3.5 text-sky-400" /> 自定义网页搜索关键词（如输入 <code className="text-amber-300">gh tauri</code> / <code className="text-amber-300">bd rust</code>）
         </div>
@@ -413,31 +455,31 @@ export default function SettingsView({
       </div>
 
       {/* Row 4: Privacy Ignored Apps & Git Workspace Roots */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-1.5">
+      <div className="grid grid-cols-2 gap-3.5">
+        <div className="flint-card rounded-2xl p-3.5 space-y-1.5">
           <div className="font-medium text-zinc-200">隐私排除进程（逗号分隔）</div>
           <textarea
             rows={2}
             value={ignoredInput}
             onChange={(e) => setIgnoredInput(e.target.value)}
-            className="w-full rounded-lg border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-zinc-200 focus:border-amber-500/50 focus:outline-none"
+            className="w-full rounded-xl border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-zinc-200 focus:border-amber-500/50 focus:outline-none"
           />
         </div>
 
-        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-1.5">
+        <div className="flint-card rounded-2xl p-3.5 space-y-1.5">
           <div className="font-medium text-zinc-200">Git 与实时监听工作区（每行一个）</div>
           <textarea
             rows={2}
             value={rootsInput}
             onChange={(e) => setRootsInput(e.target.value)}
             placeholder="D:\JavaProject"
-            className="w-full rounded-lg border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-zinc-200 focus:border-amber-500/50 focus:outline-none"
+            className="w-full rounded-xl border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-zinc-200 focus:border-amber-500/50 focus:outline-none"
           />
         </div>
       </div>
 
       {/* Row 5: Custom Redaction Rules */}
-      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3 space-y-2">
+      <div className="flint-card rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center gap-1.5 font-medium text-zinc-200">
           <Shield className="h-3.5 w-3.5 text-emerald-400" /> 自定义 AI 脱敏正则规则
         </div>

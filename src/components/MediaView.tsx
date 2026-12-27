@@ -277,21 +277,29 @@ export default function MediaView({
         />
       </div>
 
-      {/* Dropzone or Loaded Workspace */}
+      {/* Dropzone or Loaded Studio Workbench */}
       {!activeImage ? (
         <div
-          className={`flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition ${
+          className={`relative flex flex-1 flex-col items-center justify-center rounded-2xl border p-8 text-center transition ${
             isDragOver
-              ? "border-amber-400 bg-amber-500/10"
-              : "border-white/15 bg-white/[0.02]"
+              ? "border-amber-400/70 bg-amber-500/10 shadow-[inset_0_0_40px_rgba(245,158,11,0.12)]"
+              : "border-white/10 bg-white/[0.02]"
           }`}
         >
-          <Upload className="mb-2.5 h-8 w-8 text-amber-400/80" />
-          <div className="text-sm font-medium text-zinc-200">
-            将单张或多张图片直接拖入窗口（支持批量压缩 / 转 WebP）
+          {/* Architectural viewfinder corner brackets */}
+          <span className="pointer-events-none absolute left-4 top-4 h-4 w-4 rounded-tl-md border-l-2 border-t-2 border-amber-400/45" />
+          <span className="pointer-events-none absolute right-4 top-4 h-4 w-4 rounded-tr-md border-r-2 border-t-2 border-amber-400/45" />
+          <span className="pointer-events-none absolute bottom-4 left-4 h-4 w-4 rounded-bl-md border-b-2 border-l-2 border-amber-400/45" />
+          <span className="pointer-events-none absolute bottom-4 right-4 h-4 w-4 rounded-br-md border-b-2 border-r-2 border-amber-400/45" />
+
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-500/12 text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+            <Upload className="h-5 w-5" />
           </div>
-          <p className="mt-1 text-xs text-zinc-500">
-            纯 Rust 本地极速处理（oxipng / WebP / 去 EXIF），以及{" "}
+          <div className="text-[14px] font-medium tracking-[-0.01em] text-zinc-100">
+            拖入单张或多张图片，即刻批量处理
+          </div>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-zinc-500">
+            纯 Rust 本地极速压缩（oxipng / WebP / JPEG）、清除 EXIF 隐私元数据，以及{" "}
             {nativeOcrSupported ? "Windows WinRT 零依赖离线 OCR" : "离线 OCR"}
           </p>
         </div>
@@ -345,13 +353,13 @@ export default function MediaView({
             </div>
           )}
 
-          {/* Active Image Preview + Controls */}
-          <div className="flex gap-3 rounded-xl border border-white/10 bg-white/[0.02] p-3">
-            <div className="flex h-32 w-40 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-black/40">
+          {/* Active Image Studio Card */}
+          <div className="flint-card flex gap-4 rounded-2xl p-3.5">
+            <div className="flint-checkerboard flex h-36 w-44 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black/45 p-2">
               <img
                 src={activeImage.preview_data_url}
                 alt={activeImage.file_name}
-                className="max-h-full max-w-full object-contain"
+                className="max-h-full max-w-full rounded object-contain shadow-md"
               />
             </div>
 

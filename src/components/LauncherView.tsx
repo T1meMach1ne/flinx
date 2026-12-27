@@ -1304,7 +1304,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       </AnimatePresence>
 
       {/* Unified Listary-style Command List with Apple Scroll Edge Fade */}
-      <div className="flint-scroll-mask flex-1 overflow-y-auto px-2.5 py-2 space-y-0.5">
+      <div className="flint-scroll-mask flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
             <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -1336,35 +1336,39 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       setSelectedIdx(idx);
                       openContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flint-pressable flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 ${
+                    className={`flint-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3.5 ${
                       isSelected
-                        ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/10 to-transparent shadow-[0_0_24px_-8px_rgba(245,158,11,0.45)]"
+                        ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/8 to-transparent shadow-[0_8px_32px_-12px_rgba(245,158,11,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]"
                         : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-3.5 min-w-0">
                       {colorMatch ? (
                         <div
-                          className="h-9 w-9 shrink-0 rounded-lg border border-white/20 shadow-inner"
+                          className="h-11 w-11 shrink-0 rounded-xl border border-white/25 shadow-lg"
                           style={{ backgroundColor: colorMatch[0] }}
                         />
                       ) : (
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-400/30 bg-amber-500/15 text-amber-300">
-                          <Calculator className="h-4 w-4" />
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]">
+                          <Calculator className="h-5 w-5" />
                         </div>
                       )}
                       <div className="min-w-0">
-                        <div className="text-[11px] text-amber-300/80">{item.data.label}</div>
-                        <div className="flint-hero-value truncate font-mono text-xl font-semibold text-zinc-50">
+                        <div className="text-[11px] font-medium text-amber-300/85">
+                          {item.data.label}
+                        </div>
+                        <div className="flint-hero-value mt-0.5 truncate font-mono text-[26px] font-semibold text-zinc-50">
                           {item.data.value}
                         </div>
                         {item.data.subtitle && (
-                          <div className="text-[11px] text-zinc-400">{item.data.subtitle}</div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">
+                            {item.data.subtitle}
+                          </div>
                         )}
                       </div>
                     </div>
-                    <kbd className="flex shrink-0 items-center gap-1 rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200">
-                      <CornerDownLeft className="h-3 w-3" /> 复制
+                    <kbd className="flint-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-[11px] font-medium text-amber-200">
+                      <CornerDownLeft className="h-3.5 w-3.5" /> 复制
                     </kbd>
                   </div>
                 </div>
@@ -1374,7 +1378,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             return (
               <div key={item.id}>
                 {showHeader && (
-                  <div className="flint-section-label px-2 pb-1 pt-2.5 first:pt-1 text-zinc-500">
+                  <div className="flint-section-label px-2.5 pb-1 pt-3 first:pt-1 text-zinc-500">
                     {item.section}
                   </div>
                 )}
@@ -1389,13 +1393,20 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     setSelectedIdx(idx);
                     openContextMenu(item, e.clientX, e.clientY);
                   }}
-                  className={`flint-pressable group flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 ${
-                    isSelected
-                      ? "bg-white/[0.09] ring-1 ring-amber-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                      : "hover:bg-white/[0.04]"
-                  }`}
+                  className="flint-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {/* Gliding Liquid-Glass Active Selection Surface (Apple Spring §3-4) */}
+                  {isSelected && (
+                    <motion.div
+                      layoutId="launcher-active-row"
+                      transition={{ type: "spring", bounce: 0, duration: 0.2 }}
+                      className="pointer-events-none absolute inset-0 rounded-[13px] bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                    >
+                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500 shadow-[0_0_8px_rgba(245,158,11,0.7)]" />
+                    </motion.div>
+                  )}
+
+                  <div className="relative z-10 flex min-w-0 flex-1 items-center gap-3">
                     {item.kind === "app" && (
                       <>
                         {item.data.icon_data_url ? (
@@ -1605,7 +1616,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   </div>
 
                   {/* Right quick actions + more menu trigger + Alt+1..9 */}
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="relative z-10 flex shrink-0 items-center gap-1.5">
                     {item.kind === "script" && (
                       <>
                         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
@@ -1732,10 +1743,10 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         )}
       </AnimatePresence>
 
-      {/* Contextual Action Bar */}
-      <div className="flex items-center justify-between border-t border-white/8 bg-white/[0.02] px-4 py-1.5 text-[11px] text-zinc-400">
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-amber-300/90">{actionHint.primary}</span>
+      {/* Single Unified Contextual HUD Footer */}
+      <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-[11px] text-zinc-400">
+        <div className="flex items-center gap-2.5">
+          <span className="font-medium text-amber-300">{actionHint.primary}</span>
           {actionHint.secondary && (
             <>
               <span className="text-zinc-600">·</span>
@@ -1748,15 +1759,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               e.stopPropagation();
               if (activeItem) openContextMenu(activeItem);
             }}
-            className="text-zinc-300 hover:text-amber-200"
+            className="flint-pressable rounded-md bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
           >
             右键 / Ctrl+K 更多操作
           </button>
         </div>
-        <div className="text-[10px] text-zinc-500">
-          {data?.indexing_files
-            ? `正在索引本地文件 (${(data.indexed_files ?? 0).toLocaleString()})...`
-            : `本地文件 ${(data?.indexed_files ?? 0).toLocaleString()} · f 仅搜文件 · D:\\ 浏览目录`}
+        <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
+          <span>f 仅搜文件</span>
+          <span className="opacity-40">·</span>
+          <span>D:\ 浏览目录</span>
+          <span className="opacity-40">·</span>
+          <span>Esc 隐藏</span>
         </div>
       </div>
     </div>
