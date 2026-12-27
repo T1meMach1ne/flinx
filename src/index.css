@@ -8,17 +8,127 @@
     margin: 0;
     padding: 0;
     background: transparent;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-      "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
+      "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 }
 
-/* Crisp Light Theme (when theme = "light" or system-light) */
+/* ==========================================================================
+   Apple Material & Depth System (WWDC Fluid Interfaces + Materials)
+   ========================================================================== */
+
+.flint-shell {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 24, 29, 0.92) 0%,
+    rgba(13, 13, 17, 0.96) 100%
+  );
+  backdrop-filter: blur(32px) saturate(185%);
+  -webkit-backdrop-filter: blur(32px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 28px 72px -16px rgba(0, 0, 0, 0.85),
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: background-color 280ms ease, border-color 280ms ease, color 220ms ease;
+}
+
+.flint-glass-popover {
+  background: rgba(24, 24, 30, 0.94);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 20px 52px -12px rgba(0, 0, 0, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.flint-segmented {
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.flint-keycap {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Tactile pointer-down response (Apple §1: feedback lives on press, instant) */
+.flint-pressable {
+  transition: transform 95ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease,
+    border-color 140ms ease, color 140ms ease;
+}
+
+.flint-pressable:active {
+  transform: scale(0.975);
+}
+
+/* Scroll Edge Fade Masks (Apple §12: scroll edge effects instead of harsh clips) */
+.flint-scroll-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    black 10px,
+    black calc(100% - 14px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    black 10px,
+    black calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+/* Optical Typography Helpers (Apple §15) */
+.flint-hero-value {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+
+.flint-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+/* ==========================================================================
+   Crisp Apple Light Material Theme (when theme = "light" or system-light)
+   ========================================================================== */
+
 html[data-theme="light"] .flint-shell {
-  background: rgba(250, 250, 249, 0.96);
-  border-color: rgba(24, 24, 27, 0.14);
+  background: linear-gradient(
+    180deg,
+    rgba(253, 253, 254, 0.94) 0%,
+    rgba(244, 244, 247, 0.96) 100%
+  );
+  border-color: rgba(24, 24, 27, 0.12);
+  box-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.28),
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
   color: #18181b;
-  filter: none;
+}
+
+html[data-theme="light"] .flint-glass-popover {
+  background: rgba(252, 252, 253, 0.96);
+  border-color: rgba(24, 24, 27, 0.12);
+  box-shadow:
+    0 18px 44px -10px rgba(15, 23, 42, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="light"] .flint-segmented {
+  background: rgba(24, 24, 27, 0.055);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 html[data-theme="light"] .flint-shell .text-zinc-100,
@@ -37,18 +147,20 @@ html[data-theme="light"] .flint-shell .text-zinc-500 {
 }
 
 html[data-theme="light"] .flint-shell .border-white\/14,
+html[data-theme="light"] .flint-shell .border-white\/12,
 html[data-theme="light"] .flint-shell .border-white\/10,
 html[data-theme="light"] .flint-shell .border-white\/8,
 html[data-theme="light"] .flint-shell .border-white\/15 {
-  border-color: rgba(24, 24, 27, 0.12);
+  border-color: rgba(24, 24, 27, 0.1);
 }
 
 html[data-theme="light"] .flint-shell .bg-black\/45,
 html[data-theme="light"] .flint-shell .bg-black\/40,
 html[data-theme="light"] .flint-shell .bg-black\/35,
 html[data-theme="light"] .flint-shell .bg-black\/30,
+html[data-theme="light"] .flint-shell .bg-black\/50,
 html[data-theme="light"] .flint-shell .bg-zinc-900\/98 {
-  background-color: rgba(244, 244, 245, 0.96);
+  background-color: rgba(238, 238, 242, 0.92);
 }
 
 html[data-theme="light"] .flint-shell .bg-white\/\[0\.02\],
@@ -61,7 +173,7 @@ html[data-theme="light"] .flint-shell .bg-white\/8 {
 }
 
 html[data-theme="light"] .flint-shell .bg-white\/\[0\.09\] {
-  background-color: rgba(245, 158, 11, 0.14);
+  background-color: rgba(245, 158, 11, 0.13);
 }
 
 html[data-theme="light"] .flint-shell .text-amber-300,
@@ -74,8 +186,46 @@ html[data-theme="light"] .flint-shell .text-emerald-200 {
   color: #047857;
 }
 
+/* ==========================================================================
+   Accessibility: Reduced Motion, Reduced Transparency, High Contrast (§14)
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-pressable,
+  .flint-pressable:active,
+  .flint-shell {
+    transition: opacity 150ms ease !important;
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .flint-shell,
+  .flint-glass-popover {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #121216 !important;
+  }
+  html[data-theme="light"] .flint-shell,
+  html[data-theme="light"] .flint-glass-popover {
+    background: #fafafb !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .flint-shell {
+    border-width: 1.5px;
+    border-color: rgba(255, 255, 255, 0.45);
+  }
+  html[data-theme="light"] .flint-shell {
+    border-color: rgba(24, 24, 27, 0.45);
+  }
+}
+
+/* Refined Apple-style ultra-thin scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -88,5 +238,9 @@ html[data-theme="light"] .flint-shell .text-emerald-200 {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(24, 24, 27, 0.16);
 }

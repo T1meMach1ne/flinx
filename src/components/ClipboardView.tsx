@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AnimatePresence, motion } from "motion/react";
 import {
   BookmarkPlus,
   Check,
@@ -310,40 +311,50 @@ export default function ClipboardView({
       </div>
 
       {/* Save-as-Snippet Inline Bar */}
-      {saveSnippetItem && (
-        <div className="flex items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 text-xs">
-          <BookmarkPlus className="h-4 w-4 shrink-0 text-amber-300" />
-          <input
-            value={snipTitle}
-            onChange={(e) => setSnipTitle(e.target.value)}
-            placeholder="片段标题"
-            className="flex-1 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
-          />
-          <input
-            value={snipKeyword}
-            onChange={(e) => setSnipKeyword(e.target.value)}
-            placeholder="触发词（可选）"
-            className="w-28 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
-          />
-          <button
-            onClick={handleConfirmSaveSnippet}
-            className="rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+      <AnimatePresence>
+        {saveSnippetItem && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ type: "spring", bounce: 0, duration: 0.24 }}
+            className="overflow-hidden border-b border-amber-500/25 bg-amber-500/10"
           >
-            保存
-          </button>
-          <button
-            onClick={() => setSaveSnippetItem(null)}
-            className="rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
-          >
-            取消
-          </button>
-        </div>
-      )}
+            <div className="flex items-center gap-2 px-4 py-2 text-xs">
+              <BookmarkPlus className="h-4 w-4 shrink-0 text-amber-300" />
+              <input
+                value={snipTitle}
+                onChange={(e) => setSnipTitle(e.target.value)}
+                placeholder="片段标题"
+                className="flex-1 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+              <input
+                value={snipKeyword}
+                onChange={(e) => setSnipKeyword(e.target.value)}
+                placeholder="触发词（可选）"
+                className="w-28 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                onClick={handleConfirmSaveSnippet}
+                className="flint-pressable rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+              >
+                保存
+              </button>
+              <button
+                onClick={() => setSaveSnippetItem(null)}
+                className="flint-pressable rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
+              >
+                取消
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Two-pane body */}
       <div className="flex min-h-0 flex-1">
         {/* Left List */}
-        <div className="w-[46%] overflow-y-auto border-r border-white/8 p-2 space-y-1">
+        <div className="flint-scroll-mask w-[46%] overflow-y-auto border-r border-white/8 p-2 space-y-1">
           {items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-zinc-500">
               <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -610,81 +621,87 @@ export default function ClipboardView({
         </div>
       </div>
 
-      {/* Right-Click Context Menu */}
-      {ctxMenu && (
-        <div
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-48 rounded-xl border border-white/15 bg-zinc-900/98 p-1.5 shadow-2xl backdrop-blur-xl text-xs"
-        >
-          <button
-            onClick={() => {
-              const it = ctxMenu.item;
-              setCtxMenu(null);
-              handlePaste(it, false, true);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100"
+      {/* Right-Click Glass Context Menu (Apple Materialize Spring) */}
+      <AnimatePresence>
+        {ctxMenu && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.93, filter: "blur(6px)" }}
+            animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+            exit={{ opacity: 0, scale: 0.95, filter: "blur(4px)" }}
+            transition={{ type: "spring", bounce: 0, duration: 0.22 }}
+            style={{ left: ctxMenu.x, top: ctxMenu.y, transformOrigin: "top left" }}
+            onClick={(e) => e.stopPropagation()}
+            className="flint-glass-popover fixed z-50 w-48 rounded-xl p-1.5 text-xs"
           >
-            <Copy className="h-3.5 w-3.5" /> 原样粘贴
-          </button>
-          {ctxMenu.item.kind !== "image" && (
-            <>
-              <button
-                onClick={() => {
-                  const it = ctxMenu.item;
-                  setCtxMenu(null);
-                  handlePaste(it, true, true);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" /> AI 脱敏粘贴
-              </button>
-              <button
-                onClick={() => {
-                  const it = ctxMenu.item;
-                  setCtxMenu(null);
-                  openSaveAsSnippet(it);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-              >
-                <BookmarkPlus className="h-3.5 w-3.5" /> 存为快捷片段
-              </button>
-            </>
-          )}
-          {ctxMenu.item.kind === "image" && (
             <button
               onClick={() => {
                 const it = ctxMenu.item;
                 setCtxMenu(null);
-                onSendImageToMedia(it.content);
+                handlePaste(it, false, true);
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-200 hover:bg-amber-500/20"
+              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100"
             >
-              <Wand2 className="h-3.5 w-3.5" /> 发送到媒体盒 / OCR
+              <Copy className="h-3.5 w-3.5" /> 原样粘贴
             </button>
-          )}
-          <button
-            onClick={() => {
-              const it = ctxMenu.item;
-              setCtxMenu(null);
-              handleTogglePin(it);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-          >
-            <Pin className="h-3.5 w-3.5" /> {ctxMenu.item.pinned ? "取消置顶" : "置顶"}
-          </button>
-          <button
-            onClick={() => {
-              const it = ctxMenu.item;
-              setCtxMenu(null);
-              handleDelete(it);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-300 hover:bg-red-500/20"
-          >
-            <Trash2 className="h-3.5 w-3.5" /> 删除
-          </button>
-        </div>
-      )}
+            {ctxMenu.item.kind !== "image" && (
+              <>
+                <button
+                  onClick={() => {
+                    const it = ctxMenu.item;
+                    setCtxMenu(null);
+                    handlePaste(it, true, true);
+                  }}
+                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> AI 脱敏粘贴
+                </button>
+                <button
+                  onClick={() => {
+                    const it = ctxMenu.item;
+                    setCtxMenu(null);
+                    openSaveAsSnippet(it);
+                  }}
+                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" /> 存为快捷片段
+                </button>
+              </>
+            )}
+            {ctxMenu.item.kind === "image" && (
+              <button
+                onClick={() => {
+                  const it = ctxMenu.item;
+                  setCtxMenu(null);
+                  onSendImageToMedia(it.content);
+                }}
+                className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-200 hover:bg-amber-500/20"
+              >
+                <Wand2 className="h-3.5 w-3.5" /> 发送到媒体盒 / OCR
+              </button>
+            )}
+            <button
+              onClick={() => {
+                const it = ctxMenu.item;
+                setCtxMenu(null);
+                handleTogglePin(it);
+              }}
+              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
+            >
+              <Pin className="h-3.5 w-3.5" /> {ctxMenu.item.pinned ? "取消置顶" : "置顶"}
+            </button>
+            <button
+              onClick={() => {
+                const it = ctxMenu.item;
+                setCtxMenu(null);
+                handleDelete(it);
+              }}
+              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-300 hover:bg-red-500/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> 删除
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

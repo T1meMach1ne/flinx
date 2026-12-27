@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ClipboardList,
   Flame,
@@ -21,6 +22,9 @@ const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Term
   { id: "media", label: "媒体盒", shortcut: "Alt+D", icon: ImageIcon },
   { id: "settings", label: "设置", shortcut: "Ctrl+,", icon: Settings },
 ];
+
+// Apple critically damped spring (damping ratio 1.0 -> bounce 0, snappy response)
+const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
 export default function App() {
   const [mode, setMode] = useState<FlintMode>("launcher");
@@ -136,152 +140,188 @@ export default function App() {
   });
 
   return (
-    <div className="h-screen w-screen p-2 select-none">
-      <div className="flint-shell relative flex h-full w-full flex-col overflow-hidden rounded-2xl border border-white/14 bg-[#0b0b0e]/95 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.85)] backdrop-blur-2xl">
-        {/* Subtle forged-amber top rim highlight */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/45 to-transparent" />
+    <MotionConfig reducedMotion="user">
+      <div className="h-screen w-screen p-2 select-none">
+        <div className="flint-shell relative flex h-full w-full flex-col overflow-hidden rounded-[18px]">
+          {/* Specular top edge catch-light (Apple Material §12) */}
+          <div className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-amber-400/50 to-transparent" />
 
-        {/* Top Search & Drag Region */}
-        <div
-          data-tauri-drag-region
-          className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5"
-        >
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_0_16px_-2px_rgba(245,158,11,0.55)]">
-            <Flame className="h-4 w-4 stroke-[2.5]" />
-          </div>
-          <Search className="h-4 w-4 shrink-0 text-zinc-500" />
-          <input
-            ref={inputRef}
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              mode === "launcher"
-                ? "搜索本地文件/应用/Git，支持拼音（wx）、f 仅搜文件、D:\\ 浏览目录、算术、:3000..."
-                : mode === "clipboard"
-                ? "FTS5 毫秒检索剪贴板历史（支持中英文、应用名、代码）..."
-                : mode === "media"
-                ? "拖入图片或读取剪贴板截图，支持压缩、转 WebP、去 EXIF 与离线 OCR"
-                : "Flint 偏好设置与自定义 AI 脱敏规则"
-            }
-            disabled={mode === "media" || mode === "settings"}
-            className="w-full bg-transparent text-[15px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-55"
-          />
-          {query && (
-            <button
-              onClick={() => {
-                setQuery("");
-                inputRef.current?.focus();
-              }}
-              className="shrink-0 whitespace-nowrap rounded-md bg-white/6 px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-white/12 hover:text-zinc-200"
-            >
-              清空
-            </button>
-          )}
-          <kbd className="shrink-0 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-            Tab
-          </kbd>
-        </div>
-
-        {/* Mode Tabs */}
-        <div className="flex items-center justify-between border-b border-white/8 bg-white/[0.015] px-4 py-1.5">
-          <div className="flex items-center gap-1">
-            {modesWithShortcuts.map((m) => {
-              const Icon = m.icon;
-              const active = mode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => {
-                    setMode(m.id);
-                    if (m.id === "launcher" || m.id === "clipboard") {
-                      setTimeout(() => inputRef.current?.focus(), 10);
-                    }
-                  }}
-                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
-                      : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{m.label}</span>
-                  <span className="text-[10px] opacity-65">{m.shortcut}</span>
-                </button>
-              );
-            })}
-          </div>
-          {toast && (
-            <div className="rounded-md border border-amber-500/30 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200">
-              {toast}
+          {/* Top Search & Drag Region */}
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5"
+          >
+            <div className="flint-pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_2px_14px_-2px_rgba(245,158,11,0.6),inset_0_1px_0_rgba(255,255,255,0.45)]">
+              <Flame className="h-4 w-4 stroke-[2.5]" />
             </div>
-          )}
-        </div>
-
-        {/* Main Content */}
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {mode === "launcher" && (
-            <LauncherView
-              query={query}
-              onSetQuery={(next) => {
-                setQuery(next);
-                setTimeout(() => inputRef.current?.focus(), 10);
-              }}
-              onNotify={notify}
+            <Search className="h-4 w-4 shrink-0 text-zinc-500" />
+            <input
+              ref={inputRef}
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={
+                mode === "launcher"
+                  ? "搜索本地文件/应用/Git，支持拼音（wx）、f 仅搜文件、D:\\ 浏览目录、算术、:3000..."
+                  : mode === "clipboard"
+                  ? "FTS5 毫秒检索剪贴板历史（支持中英文、应用名、代码）..."
+                  : mode === "media"
+                  ? "拖入多张图片或读取剪贴板截图，支持批量压缩、转 WebP 与离线 OCR"
+                  : "Flint 偏好设置 · 快捷键录制 · 自定义脱敏规则"
+              }
+              disabled={mode === "media" || mode === "settings"}
+              className="w-full bg-transparent text-[15px] tracking-[-0.01em] text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-55"
             />
-          )}
-          {mode === "clipboard" && (
-            <ClipboardView
-              query={query}
-              initialPrivacyMask={status?.privacy_mask ?? false}
-              onNotify={notify}
-              onSendImageToMedia={handleSendImageToMedia}
-              onRefreshStatus={refreshStatus}
-            />
-          )}
-          {mode === "media" && (
-            <MediaView
-              initialImagePath={pendingMediaPath}
-              onClearInitialPath={() => setPendingMediaPath(null)}
-              onNotify={notify}
-              nativeOcrSupported={status?.media.native_ocr_supported ?? true}
-            />
-          )}
-          {mode === "settings" && (
-            <SettingsView
-              status={status}
-              onNotify={notify}
-              onRefreshStatus={refreshStatus}
-            />
-          )}
-        </div>
-
-        {/* Footer Status Bar */}
-        <div className="flex items-center justify-between border-t border-white/8 bg-black/45 px-4 py-1.5 text-[11px] text-zinc-500">
-          <div className="flex items-center gap-3">
-            <span className="font-medium text-zinc-400">
-              Flint v{status?.version ?? "0.1.0"}
-            </span>
-            <span>剪贴板 {status?.db.clipboard_count ?? 0}</span>
-            <span>片段 {status?.db.snippet_count ?? 0}</span>
-            <span>
-              文件{" "}
-              {status?.indexing_files
-                ? `${(status?.indexed_files ?? 0).toLocaleString()} (索引中...)`
-                : (status?.indexed_files ?? 0).toLocaleString()}
-            </span>
-            {status?.portable_mode && (
-              <span className="rounded bg-emerald-500/15 px-1.5 text-[10px] text-emerald-300">
-                Portable
-              </span>
-            )}
+            <AnimatePresence>
+              {query && (
+                <motion.button
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={APPLE_SPRING}
+                  onClick={() => {
+                    setQuery("");
+                    inputRef.current?.focus();
+                  }}
+                  className="flint-pressable shrink-0 whitespace-nowrap rounded-md bg-white/8 px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/14"
+                >
+                  清空
+                </motion.button>
+              )}
+            </AnimatePresence>
+            <kbd className="flint-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-400">
+              Tab
+            </kbd>
           </div>
-          <div className="flex items-center gap-3">
-            <span>Ctrl+1..4 切换</span>
-            <span>Esc 清空/隐藏</span>
+
+          {/* Apple Segmented Mode Control + Dynamic Toast Pill */}
+          <div className="flex items-center justify-between gap-2 border-b border-white/8 bg-white/[0.015] px-4 py-1.5">
+            <div className="flint-segmented inline-flex items-center gap-0.5 rounded-[10px] p-0.5">
+              {modesWithShortcuts.map((m) => {
+                const Icon = m.icon;
+                const active = mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => {
+                      setMode(m.id);
+                      if (m.id === "launcher" || m.id === "clipboard") {
+                        setTimeout(() => inputRef.current?.focus(), 10);
+                      }
+                    }}
+                    className={`flint-pressable relative flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-xs font-medium ${
+                      active ? "text-amber-300" : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="flint-mode-pill"
+                        transition={APPLE_SPRING}
+                        className="absolute inset-0 rounded-[8px] bg-amber-500/16 ring-1 ring-amber-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                      />
+                    )}
+                    <Icon className="relative z-10 h-3.5 w-3.5" />
+                    <span className="relative z-10">{m.label}</span>
+                    <span className="relative z-10 font-mono text-[10px] opacity-60">
+                      {m.shortcut}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <AnimatePresence mode="wait">
+              {toast && (
+                <motion.div
+                  key={toast}
+                  initial={{ opacity: 0, scale: 0.94, filter: "blur(4px)" }}
+                  animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+                  exit={{ opacity: 0, scale: 0.95, filter: "blur(4px)" }}
+                  transition={APPLE_SPRING}
+                  className="max-w-[260px] truncate rounded-full border border-amber-400/30 bg-amber-500/15 px-3 py-0.5 text-[11px] font-medium text-amber-200 shadow-sm"
+                >
+                  {toast}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Main Content with Interruptible Spring Cross-Materialize */}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={mode}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ type: "spring", bounce: 0, duration: 0.2 }}
+                className="h-full"
+              >
+                {mode === "launcher" && (
+                  <LauncherView
+                    query={query}
+                    onSetQuery={(next) => {
+                      setQuery(next);
+                      setTimeout(() => inputRef.current?.focus(), 10);
+                    }}
+                    onNotify={notify}
+                  />
+                )}
+                {mode === "clipboard" && (
+                  <ClipboardView
+                    query={query}
+                    initialPrivacyMask={status?.privacy_mask ?? false}
+                    onNotify={notify}
+                    onSendImageToMedia={handleSendImageToMedia}
+                    onRefreshStatus={refreshStatus}
+                  />
+                )}
+                {mode === "media" && (
+                  <MediaView
+                    initialImagePath={pendingMediaPath}
+                    onClearInitialPath={() => setPendingMediaPath(null)}
+                    onNotify={notify}
+                    nativeOcrSupported={status?.media.native_ocr_supported ?? true}
+                  />
+                )}
+                {mode === "settings" && (
+                  <SettingsView
+                    status={status}
+                    onNotify={notify}
+                    onRefreshStatus={refreshStatus}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+
+          {/* Footer Status Bar */}
+          <div className="flex items-center justify-between border-t border-white/8 bg-black/40 px-4 py-1.5 text-[11px] text-zinc-500">
+            <div className="flex items-center gap-3 tabular-nums">
+              <span className="font-medium text-zinc-400">
+                Flint v{status?.version ?? "0.1.0"}
+              </span>
+              <span>剪贴板 {status?.db.clipboard_count ?? 0}</span>
+              <span>片段 {status?.db.snippet_count ?? 0}</span>
+              <span>
+                文件{" "}
+                {status?.indexing_files
+                  ? `${(status?.indexed_files ?? 0).toLocaleString()} (索引中...)`
+                  : (status?.indexed_files ?? 0).toLocaleString()}
+              </span>
+              {status?.portable_mode && (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.2 text-[10px] text-emerald-300">
+                  Portable
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-3 text-zinc-400/80">
+              <span>Ctrl+1..4 切换</span>
+              <span>Esc 清空/隐藏</span>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </MotionConfig>
   );
 }

@@ -240,20 +240,20 @@ export default function MediaView({
   };
 
   return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto p-3.5">
+    <div className="flint-scroll-mask flex h-full flex-col gap-3 overflow-y-auto p-3.5">
       {/* Top Loader Bar */}
       <div className="flex items-center gap-1.5">
         <button
           onClick={handlePickFiles}
           disabled={busy}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+          className="flint-pressable flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
         >
           <FolderOpen className="h-3.5 w-3.5" /> 选择图片
         </button>
         <button
           onClick={handleLoadClipboardImage}
           disabled={busy}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+          className="flint-pressable flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
         >
           <Clipboard className="h-3.5 w-3.5" /> 剪贴板
         </button>
@@ -261,7 +261,7 @@ export default function MediaView({
           <button
             onClick={handleScreenshotAndOcr}
             disabled={busy}
-            className="flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+            className="flint-pressable flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
           >
             <Camera className="h-3.5 w-3.5" /> 截屏 OCR
           </button>

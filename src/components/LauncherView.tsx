@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Calculator,
   Clock,
@@ -233,6 +234,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     item: UnifiedItem;
     x: number;
     y: number;
+    origin: string;
     activeActionIdx: number;
   } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -915,7 +917,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
   const openContextMenu = useCallback(
     (item: UnifiedItem, clientX?: number, clientY?: number) => {
-      const menuWidth = 230;
+      const menuWidth = 236;
       const actionsCount = getActionsForItem(item).length;
       const menuHeight = actionsCount * 34 + 16;
       const winW = window.innerWidth;
@@ -924,7 +926,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       const rawY = clientY ?? winH - menuHeight - 64;
       const x = Math.max(12, Math.min(rawX, winW - menuWidth - 12));
       const y = Math.max(12, Math.min(rawY, winH - menuHeight - 12));
-      setMenuState({ item, x, y, activeActionIdx: 0 });
+      const horiz = rawX > winW - menuWidth - 12 ? "right" : "left";
+      const vert = rawY > winH - menuHeight - 12 ? "bottom" : "top";
+      setMenuState({ item, x, y, origin: `${vert} ${horiz}`, activeActionIdx: 0 });
     },
     [getActionsForItem]
   );
@@ -1238,59 +1242,69 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         </div>
       )}
 
-      {/* Script Execution Output Panel */}
-      {(runningScript || scriptOutput) && (
-        <div className="border-b border-emerald-500/25 bg-black/45 px-4 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px]">
-            <div className="flex items-center gap-2">
-              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-medium text-zinc-200">
-                {runningScript ? "正在执行脚本..." : scriptOutput?.title}
-              </span>
+      {/* Script Execution Output Panel (Apple spring reveal) */}
+      <AnimatePresence>
+        {(runningScript || scriptOutput) && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ type: "spring", bounce: 0, duration: 0.25 }}
+            className="overflow-hidden border-b border-emerald-500/25 bg-black/45"
+          >
+            <div className="px-4 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center gap-2">
+                  <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                  <span className="font-medium text-zinc-200">
+                    {runningScript ? "正在执行脚本..." : scriptOutput?.title}
+                  </span>
+                  {scriptOutput && !runningScript && (
+                    <span
+                      className={`rounded px-1.5 py-0.2 font-mono text-[10px] tabular-nums ${
+                        scriptOutput.result.exit_code === 0
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-red-500/20 text-red-300"
+                      }`}
+                    >
+                      exit {scriptOutput.result.exit_code} · {scriptOutput.result.duration_ms}ms
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {scriptOutput && (
+                    <button
+                      onClick={() =>
+                        copyValue(
+                          scriptOutput.result.stdout || scriptOutput.result.stderr,
+                          "脚本输出"
+                        )
+                      }
+                      className="flint-pressable rounded bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/15"
+                    >
+                      复制输出
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setScriptOutput(null)}
+                    className="flint-pressable rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10"
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
               {scriptOutput && !runningScript && (
-                <span
-                  className={`rounded px-1.5 py-0.2 font-mono text-[10px] ${
-                    scriptOutput.result.exit_code === 0
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-red-500/20 text-red-300"
-                  }`}
-                >
-                  exit {scriptOutput.result.exit_code} · {scriptOutput.result.duration_ms}ms
-                </span>
+                <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/50 p-2 font-mono text-[11px] text-zinc-200 select-text">
+                  {scriptOutput.result.stdout || scriptOutput.result.stderr || "（无输出）"}
+                </pre>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
-              {scriptOutput && (
-                <button
-                  onClick={() =>
-                    copyValue(
-                      scriptOutput.result.stdout || scriptOutput.result.stderr,
-                      "脚本输出"
-                    )
-                  }
-                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/15"
-                >
-                  复制输出
-                </button>
-              )}
-              <button
-                onClick={() => setScriptOutput(null)}
-                className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10"
-              >
-                关闭
-              </button>
-            </div>
-          </div>
-          {scriptOutput && !runningScript && (
-            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/50 p-2 font-mono text-[11px] text-zinc-200 select-text">
-              {scriptOutput.result.stdout || scriptOutput.result.stderr || "（无输出）"}
-            </pre>
-          )}
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Unified Listary-style Command List */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-0.5">
+      {/* Unified Listary-style Command List with Apple Scroll Edge Fade */}
+      <div className="flint-scroll-mask flex-1 overflow-y-auto px-2.5 py-2 space-y-0.5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
             <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -1307,7 +1321,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
+                    <div className="flint-section-label px-2 pb-1 pt-1.5 text-zinc-500">
                       {item.section}
                     </div>
                   )}
@@ -1322,7 +1336,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       setSelectedIdx(idx);
                       openContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition ${
+                    className={`flint-pressable flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 ${
                       isSelected
                         ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/10 to-transparent shadow-[0_0_24px_-8px_rgba(245,158,11,0.45)]"
                         : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
@@ -1341,7 +1355,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       )}
                       <div className="min-w-0">
                         <div className="text-[11px] text-amber-300/80">{item.data.label}</div>
-                        <div className="truncate font-mono text-lg font-semibold tracking-tight text-zinc-50">
+                        <div className="flint-hero-value truncate font-mono text-xl font-semibold text-zinc-50">
                           {item.data.value}
                         </div>
                         {item.data.subtitle && (
@@ -1360,7 +1374,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             return (
               <div key={item.id}>
                 {showHeader && (
-                  <div className="px-2 pb-1 pt-2.5 first:pt-1 text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
+                  <div className="flint-section-label px-2 pb-1 pt-2.5 first:pt-1 text-zinc-500">
                     {item.section}
                   </div>
                 )}
@@ -1375,9 +1389,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     setSelectedIdx(idx);
                     openContextMenu(item, e.clientX, e.clientY);
                   }}
-                  className={`group flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 transition ${
+                  className={`flint-pressable group flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 ${
                     isSelected
-                      ? "bg-white/[0.09] ring-1 ring-amber-400/35 shadow-sm"
+                      ? "bg-white/[0.09] ring-1 ring-amber-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
                       : "hover:bg-white/[0.04]"
                   }`}
                 >
@@ -1649,9 +1663,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                     {idx < 9 && item.kind !== "port" && (
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                        className={`flint-keycap rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
                           isSelected
-                            ? "bg-amber-500/20 text-amber-200"
+                            ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/25"
                             : "bg-white/5 text-zinc-500"
                         }`}
                       >
@@ -1666,50 +1680,57 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         )}
       </div>
 
-      {/* Floating Right-Click / Ctrl+K Context Action Menu */}
-      {menuState && menuActions.length > 0 && (
-        <div
-          style={{ left: menuState.x, top: menuState.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-[230px] overflow-hidden rounded-xl border border-white/15 bg-zinc-900/98 p-1.5 shadow-[0_18px_50px_-8px_rgba(0,0,0,0.85)] backdrop-blur-xl"
-        >
-          {menuActions.map((act, idx) => {
-            const Icon = act.icon;
-            const active = idx === menuState.activeActionIdx;
-            return (
-              <button
-                key={act.id}
-                onMouseEnter={() =>
-                  setMenuState((prev) => (prev ? { ...prev, activeActionIdx: idx } : null))
-                }
-                onClick={() => {
-                  setMenuState(null);
-                  act.run();
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                  active
-                    ? act.danger
-                      ? "bg-red-500/20 text-red-200"
-                      : "bg-amber-500/18 text-amber-100"
-                    : act.danger
-                    ? "text-red-300/90 hover:bg-red-500/15"
-                    : "text-zinc-200 hover:bg-white/8"
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                  <span className="truncate">{act.label}</span>
-                </span>
-                {act.shortcut && (
-                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
-                    {act.shortcut}
+      {/* Floating Right-Click / Ctrl+K Context Action Menu (Apple Origin-Anchored Materialize) */}
+      <AnimatePresence>
+        {menuState && menuActions.length > 0 && (
+          <motion.div
+            key={`${menuState.item.id}-${menuState.x}-${menuState.y}`}
+            initial={{ opacity: 0, scale: 0.92, filter: "blur(6px)" }}
+            animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+            exit={{ opacity: 0, scale: 0.94, filter: "blur(4px)" }}
+            transition={{ type: "spring", bounce: 0, duration: 0.22 }}
+            style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
+            onClick={(e) => e.stopPropagation()}
+            className="flint-glass-popover fixed z-50 w-[236px] overflow-hidden rounded-xl p-1.5"
+          >
+            {menuActions.map((act, idx) => {
+              const Icon = act.icon;
+              const active = idx === menuState.activeActionIdx;
+              return (
+                <button
+                  key={act.id}
+                  onMouseEnter={() =>
+                    setMenuState((prev) => (prev ? { ...prev, activeActionIdx: idx } : null))
+                  }
+                  onClick={() => {
+                    setMenuState(null);
+                    act.run();
+                  }}
+                  className={`flint-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                    active
+                      ? act.danger
+                        ? "bg-red-500/20 text-red-200"
+                        : "bg-amber-500/18 text-amber-100"
+                      : act.danger
+                      ? "text-red-300/90 hover:bg-red-500/15"
+                      : "text-zinc-200 hover:bg-white/8"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="truncate">{act.label}</span>
                   </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+                  {act.shortcut && (
+                    <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                      {act.shortcut}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Contextual Action Bar */}
       <div className="flex items-center justify-between border-t border-white/8 bg-white/[0.02] px-4 py-1.5 text-[11px] text-zinc-400">
