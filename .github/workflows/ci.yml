@@ -17,18 +17,21 @@ on:
           - arm64
           - x86_64
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   check:
     if: github.event_name != 'workflow_dispatch'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - name: Install frontend dependencies
@@ -54,7 +57,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.arch != 'both' && inputs.arch != matrix.arch
         run: echo "Skipping ${{ matrix.arch }} (requested ${{ inputs.arch }})"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
 
       - uses: pnpm/action-setup@v4
@@ -62,10 +65,10 @@ jobs:
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -92,7 +95,7 @@ jobs:
 
       - name: Upload macOS DMG artifact (${{ matrix.arch }})
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Flint-macos-${{ matrix.arch }}
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
@@ -105,13 +108,13 @@ jobs:
       contents: write
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -123,7 +126,7 @@ jobs:
         shell: pwsh
         run: ./scripts/build-release.ps1 -MirrorPrefix ""
       - name: Download macOS DMG artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: Flint-macos-*
           path: macos-artifacts

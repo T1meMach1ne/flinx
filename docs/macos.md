@@ -4,7 +4,7 @@
 
 ## 本机构建
 
-准备 Mac、Xcode 命令行工具和 macOS 14 或更新的 SDK、Rust stable、Node 22 和 pnpm 10。用 `rustup target list --installed` 确认对应的 Rust 目标已安装。建议使用隔离的测试账户，避免触及日常剪贴板和索引。每种架构单独构建和验收。
+准备 Mac、Xcode 命令行工具和 macOS 14 或更新的 SDK、Rust stable、Node 24 和 pnpm 10。用 `rustup target list --installed` 确认对应的 Rust 目标已安装。建议使用隔离的测试账户，避免触及日常剪贴板和索引。每种架构单独构建和验收。
 
 ```bash
 pnpm install --frozen-lockfile
