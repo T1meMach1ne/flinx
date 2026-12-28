@@ -296,7 +296,7 @@ export default function App() {
             {isSearchMode && <kbd data-tauri-drag-region className="flint-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-xs font-medium text-zinc-400">
               Tab
             </kbd>}
-            {panel && (
+            {panel && !isMac && (
               <button
                 type="button"
                 title={maximized ? "还原" : "最大化"}

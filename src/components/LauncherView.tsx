@@ -1992,7 +1992,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   const up = parentDirectoryQuery(query);
                   if (up) onSetQuery(up);
                 }}
-                title="返回上级目录 (Alt+←)"
+                title={isMac ? "返回上级目录 (⌥+←)" : "返回上级目录 (Alt+←)"}
                 className="flint-pressable mr-1 flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-zinc-300 hover:bg-white/10 hover:text-amber-200"
               >
                 <ArrowUp className="h-3 w-3" /> 上级
@@ -2015,7 +2015,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               </div>
             ))}
           </div>
-          <span className="shrink-0 font-mono text-[11px] text-zinc-500">→ 钻取 · Alt+← 返回</span>
+          <span className="shrink-0 font-mono text-[11px] text-zinc-500">→ 钻取 · {isMac ? "⌥" : "Alt"}+← 返回</span>
         </div>
       )}
 
@@ -2549,7 +2549,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                             : "bg-white/5 text-zinc-500"
                         }`}
                       >
-                        Alt+{idx + 1}
+                        {isMac ? "⌥" : "Alt"}+{idx + 1}
                       </span>
                     )}
                   </div>
