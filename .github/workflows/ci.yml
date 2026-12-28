@@ -26,13 +26,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: pnpm
+      - name: Install pnpm 10
+        run: npm install -g pnpm@10
       - uses: dtolnay/rust-toolchain@stable
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -43,7 +41,7 @@ jobs:
 
   build-macos:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -60,16 +58,14 @@ jobs:
       - uses: actions/checkout@v5
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
 
-      - uses: pnpm/action-setup@v4
-        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
-        with:
-          version: 10
-
       - uses: actions/setup-node@v5
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
         with:
           node-version: 24
-          cache: pnpm
+
+      - name: Install pnpm 10
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        run: npm install -g pnpm@10
 
       - uses: dtolnay/rust-toolchain@stable
         if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
@@ -109,13 +105,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: pnpm
+      - name: Install pnpm 10
+        run: npm install -g pnpm@10
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
