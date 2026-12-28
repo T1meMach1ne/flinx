@@ -34,14 +34,14 @@ const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
 const panel = isTauri() ? getCurrentWindow() : null;
 const RESIZE_AREAS = {
-  North: "inset-x-4 top-0 h-2.5 cursor-ns-resize",
-  South: "inset-x-4 bottom-0 h-2.5 cursor-ns-resize",
-  East: "inset-y-4 right-0 w-2.5 cursor-ew-resize",
-  West: "inset-y-4 left-0 w-2.5 cursor-ew-resize",
-  NorthEast: "right-0 top-0 size-4 cursor-nesw-resize",
-  NorthWest: "left-0 top-0 size-4 cursor-nwse-resize",
-  SouthEast: "right-0 bottom-0 size-4 cursor-nwse-resize",
-  SouthWest: "left-0 bottom-0 size-4 cursor-nesw-resize",
+  North: "inset-x-3 top-0 h-1.5 cursor-ns-resize",
+  South: "inset-x-3 bottom-0 h-1.5 cursor-ns-resize",
+  East: "inset-y-3 right-0 w-1.5 cursor-ew-resize",
+  West: "inset-y-3 left-0 w-1.5 cursor-ew-resize",
+  NorthEast: "right-0 top-0 size-3 cursor-nesw-resize",
+  NorthWest: "left-0 top-0 size-3 cursor-nwse-resize",
+  SouthEast: "right-0 bottom-0 size-3 cursor-nwse-resize",
+  SouthWest: "left-0 bottom-0 size-3 cursor-nesw-resize",
 };
 
 function formatCountdown(endsAtMs: number, nowMs: number): string {
@@ -215,12 +215,12 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className={`h-screen w-screen select-none ${maximized ? "" : "p-2.5"}`}>
+      <div className="h-screen w-screen select-none overflow-hidden">
         {panel && !maximized && (Object.keys(RESIZE_AREAS) as (keyof typeof RESIZE_AREAS)[]).map((direction) => (
           <div
             key={direction}
             aria-hidden="true"
-            className={`fixed z-50 bg-black/[0.004] ${RESIZE_AREAS[direction]}`}
+            className={`fixed z-50 bg-transparent ${RESIZE_AREAS[direction]}`}
             onMouseDown={(e) => {
               if (e.button !== 0) return;
               e.preventDefault();
@@ -228,7 +228,11 @@ export default function App() {
             }}
           />
         ))}
-        <div className={`flint-shell relative flex h-full w-full flex-col overflow-hidden ${maximized ? "" : "rounded-[20px]"}`}>
+        <div
+          className={`flint-shell relative flex h-full w-full flex-col overflow-hidden ${
+            maximized ? "rounded-none !border-0" : "rounded-[8px]"
+          }`}
+        >
           {/* Anodized micro-grain & luminous top edge specular catch-light */}
           <div className="flint-grain pointer-events-none absolute inset-0 z-0" />
           <div className="pointer-events-none absolute inset-x-10 top-0 z-20 h-px bg-gradient-to-r from-transparent via-amber-400/55 to-transparent" />

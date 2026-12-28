@@ -457,6 +457,39 @@ fn resolve_data_dir(app: &tauri::App) -> Result<(PathBuf, bool), Box<dyn std::er
     Ok((app_data_dir, false))
 }
 
+#[cfg(windows)]
+fn style_native_window_frame(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = HWND(hwnd.0);
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast::<c_void>(),
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast::<c_void>(),
+                std::mem::size_of_val(&border_none) as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn style_native_window_frame(_window: &tauri::WebviewWindow) {}
+
 fn position_window_on_active_monitor(window: &tauri::WebviewWindow) {
     if window.is_maximized().unwrap_or(false) {
         return;
@@ -2576,6 +2609,7 @@ pub fn run() {
             setup_tray(app.handle())?;
 
             if let Some(window) = app.get_webview_window("main") {
+                style_native_window_frame(&window);
                 if std::env::args().any(|a| a == "--silent") {
                     let _ = window.hide();
                 } else {
