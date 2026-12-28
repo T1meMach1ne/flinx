@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "flint"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "flint-clipboard"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "flint-db"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "flint-launcher"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
