@@ -2,6 +2,8 @@
 name = "flint"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+license.workspace = true
 description = "Flint - Ultra-fast Rust + Tauri v2 developer productivity utility"
 
 [lib]
