@@ -1,3 +1,4 @@
+import { primary, stackKey } from "../platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -320,7 +321,7 @@ export default function ClipboardView({
       onRefreshStatus?.();
       onNotify(
         snap.recording
-          ? "粘贴栈录制已开启：后续复制将按顺序入栈，按 Alt+Shift+V 依次粘贴"
+          ? `粘贴栈录制已开启，按 ${stackKey} 依次粘贴`
           : "已暂停粘贴栈录制"
       );
     } catch (e) {
@@ -469,7 +470,7 @@ export default function ClipboardView({
         <div className="flex items-center gap-1.5 text-xs text-zinc-500">
           <button
             onClick={handleToggleStackRecord}
-            title="开启后，每次复制自动按顺序加入粘贴栈；按 Alt+Shift+V 依次吐出粘贴"
+            title={`顺序粘贴 (${stackKey})`}
             className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition ${
               pasteStack.recording
                 ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40"
@@ -522,7 +523,7 @@ export default function ClipboardView({
               <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                 <span className="shrink-0 font-medium text-sky-300">顺序粘贴队列：</span>
                 {pasteStack.items.length === 0 ? (
-                  <span className="text-zinc-400">正在等待 Ctrl+C 复制新内容入栈...</span>
+                  <span className="text-zinc-400">正在等待 {primary}+C 复制新内容入栈...</span>
                 ) : (
                   pasteStack.items.map((st, idx) => (
                     <span
@@ -554,7 +555,7 @@ export default function ClipboardView({
                     onClick={handlePopStack}
                     className="flint-pressable flex items-center gap-1 rounded-md bg-sky-500/25 px-2 py-0.5 font-medium text-sky-200 hover:bg-sky-500/35"
                   >
-                    <Play className="h-3 w-3" /> 出栈粘贴 (Alt+Shift+V)
+                    <Play className="h-3 w-3" /> 出栈粘贴 ({stackKey})
                   </button>
                 )}
                 <button
@@ -679,7 +680,7 @@ export default function ClipboardView({
               <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
               <p>暂无剪贴板记录</p>
               <p className="mt-1 text-xs text-zinc-400">
-                在任意应用中 Ctrl+C 复制文本或截图，将自动实时入库
+                在任意应用中 {primary}+C 复制文本或截图，将自动实时入库
               </p>
             </div>
           ) : (
@@ -909,13 +910,13 @@ export default function ClipboardView({
                     </button>
                     <button
                       onClick={async () => {
-                        await invoke("copy_text", {
-                          text: editingContent,
-                          redact: false,
-                          autoPaste: true,
-                        });
-                        setEditingContent(null);
-                        onNotify("已粘贴编辑后的内容");
+                        try {
+                          await invoke("copy_text", { text: editingContent, redact: false, autoPaste: true });
+                          setEditingContent(null);
+                          onNotify("已发送粘贴指令");
+                        } catch (error) {
+                          onNotify(String(error));
+                        }
                       }}
                       className="flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
                     >

@@ -1,3 +1,4 @@
+import { isMac, primary, primaryPressed, directoryQuery } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
@@ -128,7 +129,7 @@ const BUILTIN_COMMANDS: BuiltinCmd[] = [
   {
     id: "new_script",
     title: "新建自定义脚本命令（支持 {{arg}} 传参）",
-    subtitle: "注册 PowerShell / CMD / Python 命令并一键套用开发者预设",
+    subtitle: isMac ? "Shell / Python 3" : "注册 PowerShell / CMD / Python 命令并一键套用开发者预设",
     keywords: "script command shell powershell python 新建 脚本 参数",
     icon: "new_script",
   },
@@ -263,6 +264,17 @@ function formatModifiedTime(ms?: number | null): string | null {
 
 function parsePathBreadcrumbs(raw: string): { label: string; target: string }[] | null {
   const trimmed = raw.trim();
+  if (isMac) {
+    const root = trimmed.startsWith("~/") ? "~/" : trimmed.startsWith("/") ? "/" : null;
+    if (!root) return null;
+    const crumbs = [{ label: root, target: root }];
+    let path = root;
+    for (const label of trimmed.slice(root.length).split("/").slice(0, -1).filter(Boolean)) {
+      path += label + "/";
+      crumbs.push({ label, target: path });
+    }
+    return crumbs;
+  }
   if (!/^[a-zA-Z]:[\\/]/.test(trimmed)) return null;
   const normalized = trimmed.replace(/\//g, "\\");
   const lastSep = normalized.lastIndexOf("\\");
@@ -280,7 +292,9 @@ function parsePathBreadcrumbs(raw: string): { label: string; target: string }[] 
 
 function parentDirectoryQuery(raw: string): string | null {
   const crumbs = parsePathBreadcrumbs(raw);
-  if (!crumbs || crumbs.length <= 1) return null;
+  if (!crumbs) return null;
+  if (isMac) return crumbs.at(raw.trim().endsWith("/") ? -2 : -1)?.target ?? null;
+  if (crumbs.length <= 1) return null;
   const normalized = raw.trim().replace(/\//g, "\\");
   // If user has typed a filter after trailing `\`, first clear filter to current dir; otherwise step up.
   if (!normalized.endsWith("\\")) {
@@ -309,7 +323,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   const [editingScriptId, setEditingScriptId] = useState<number | null>(null);
   const [scriptTitle, setScriptTitle] = useState("");
   const [scriptKeyword, setScriptKeyword] = useState("");
-  const [scriptShell, setScriptShell] = useState("powershell");
+  const [scriptShell, setScriptShell] = useState(isMac ? "sh" : "powershell");
   const [scriptWorkDir, setScriptWorkDir] = useState("");
   const [scriptBody, setScriptBody] = useState("");
   const [scriptPresets, setScriptPresets] = useState<ScriptPreset[]>([]);
@@ -331,6 +345,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
   useEffect(() => {
     if (!isTauri()) return;
+    if (isMac) return;
     invoke<ScriptPreset[]>("get_script_presets")
       .then(setScriptPresets)
       .catch(() => {});
@@ -521,7 +536,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           ranked.push({
             kind: "file",
             id: `file-${f.path}`,
-            section: /^[a-z]:[\\/]/i.test(q) ? "目录浏览" : "最佳匹配",
+            section: (isMac ? q.startsWith("/") || q.startsWith("~/") : /^[a-z]:[\\/]/i.test(q)) ? "目录浏览" : "最佳匹配",
             score: f.score ?? 0,
             data: f,
           });
@@ -545,7 +560,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           });
         }
         ranked.sort((a, b) => b.score - a.score);
-        list.push(...ranked.slice(0, /^[a-z]:[\\/]/i.test(q) ? 80 : 22));
+        list.push(...ranked.slice(0, (isMac ? q.startsWith("/") || q.startsWith("~/") : /^[a-z]:[\\/]/i.test(q)) ? 80 : 22));
       } else {
         for (const app of data.apps) {
           list.push({
@@ -596,8 +611,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     }
 
     const isSpecializedPrefix =
-      q === "w" ||
-      q.startsWith("w ") ||
+      (isMac ? q.startsWith("/") || q.startsWith("~/") : q === "w" || q.startsWith("w ")) ||
       q === "ps" ||
       q.startsWith("ps ") ||
       q === "proc" ||
@@ -865,7 +879,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               setEditingScriptId(null);
               setScriptTitle("");
               setScriptKeyword("");
-              setScriptShell("powershell");
+              setScriptShell(isMac ? "sh" : "powershell");
               setScriptWorkDir("");
               setScriptBody("");
               setShowSnippetForm(false);
@@ -903,7 +917,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   );
 
   // Build Listary-style Right-Click / Ctrl+K Context Actions for any item
-  const getActionsForItem = useCallback(
+  const allActionsForItem = useCallback(
     (item: UnifiedItem): ContextAction[] => {
       switch (item.kind) {
         case "window":
@@ -1027,7 +1041,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               shortcut: "→",
               icon: FolderInput,
               run: () => {
-                const p = item.data.path.endsWith("\\") ? item.data.path : `${item.data.path}\\`;
+                const p = directoryQuery(item.data.path);
                 onSetQuery(p);
               },
             });
@@ -1036,7 +1050,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             {
               id: "preview",
               label: previewOpen ? "关闭原地预览" : "原地预览内容",
-              shortcut: "Ctrl+P",
+              shortcut: `${primary}+P`,
               icon: Eye,
               run: () => setPreviewOpen((v) => !v),
             },
@@ -1068,7 +1082,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             {
               id: "copy_path",
               label: "复制完整路径",
-              shortcut: "Ctrl+Shift+C",
+              shortcut: `${primary}+Shift+C`,
               icon: Copy,
               run: () => copyValue(item.data.path, "路径"),
             }
@@ -1103,12 +1117,12 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               id: "drill",
               label: "在 Flint 内浏览文件",
               icon: FolderInput,
-              run: () => onSetQuery(`${item.data.path}\\`),
+              run: () => onSetQuery(directoryQuery(item.data.path)),
             },
             {
               id: "copy_path",
               label: "复制项目路径",
-              shortcut: "Ctrl+Shift+C",
+              shortcut: `${primary}+Shift+C`,
               icon: Copy,
               run: () => copyValue(item.data.path, "项目路径"),
             },
@@ -1164,7 +1178,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           actions.push({
             id: "copy_path",
             label: "复制路径",
-            shortcut: "Ctrl+Shift+C",
+            shortcut: `${primary}+Shift+C`,
             icon: Copy,
             run: () => copyValue(item.data.path, "路径"),
           });
@@ -1211,12 +1225,12 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               id: "drill",
               label: "在 Flint 内浏览文件",
               icon: FolderInput,
-              run: () => onSetQuery(`${item.data.path}\\`),
+              run: () => onSetQuery(directoryQuery(item.data.path)),
             },
             {
               id: "copy_path",
               label: "复制项目路径",
-              shortcut: "Ctrl+Shift+C",
+              shortcut: `${primary}+Shift+C`,
               icon: Copy,
               run: () => copyValue(item.data.path, "项目路径"),
             },
@@ -1355,7 +1369,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               {
                 id: "copy_exe",
                 label: "复制可执行路径",
-                shortcut: "Ctrl+Shift+C",
+                shortcut: `${primary}+Shift+C`,
                 icon: Copy,
                 run: () => copyValue(item.data.exe_path!, "路径"),
               }
@@ -1395,6 +1409,11 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     },
     [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, previewOpen, query]
   );
+
+  const getActionsForItem = useCallback((item: UnifiedItem) => {
+    const actions = allActionsForItem(item);
+    return isMac ? actions.filter(({ id }) => id !== "admin" && id !== "quick_switch") : actions;
+  }, [allActionsForItem]);
 
   const openContextMenu = useCallback(
     (item: UnifiedItem, clientX?: number, clientY?: number) => {
@@ -1471,7 +1490,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return;
       }
 
-      if (e.ctrlKey && e.key.toLowerCase() === "p") {
+      if (primaryPressed(e) && e.key.toLowerCase() === "p") {
         e.preventDefault();
         e.stopPropagation();
         setPreviewOpen((v) => !v);
@@ -1480,7 +1499,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
       if (
         (e.altKey && e.key === "ArrowLeft") ||
-        (e.ctrlKey && e.key === "Backspace")
+        (primaryPressed(e) && e.key === "Backspace")
       ) {
         const up = parentDirectoryQuery(query);
         if (up) {
@@ -1493,7 +1512,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
       if (items.length === 0) return;
 
-      if (e.key === "ArrowRight" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === "ArrowRight" && !e.altKey && !primaryPressed(e) && !e.metaKey) {
         const active = items[selectedIdx];
         const drillPath =
           active?.kind === "file" && active.data.is_dir
@@ -1508,21 +1527,21 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             (el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
           if (atInputEnd) {
             e.preventDefault();
-            const nextPath = drillPath.endsWith("\\") ? drillPath : `${drillPath}\\`;
+            const nextPath = directoryQuery(drillPath);
             onSetQuery(nextPath);
             return;
           }
         }
       }
 
-      if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      if (primaryPressed(e) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         const active = items[selectedIdx];
         if (active) openContextMenu(active);
         return;
       }
 
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+      if (primaryPressed(e) && e.shiftKey && e.key.toLowerCase() === "c") {
         const active = items[selectedIdx];
         if (
           active &&
@@ -1540,8 +1559,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return;
       }
 
-      if (e.altKey && e.key >= "1" && e.key <= "9") {
-        const target = items[Number(e.key) - 1];
+      const digit = isMac ? e.code.replace(/^Digit/, "") : e.key;
+      if (e.altKey && /^[1-9]$/.test(digit)) {
+        const target = items[Number(digit) - 1];
         if (target) {
           e.preventDefault();
           executeItem(target, e.shiftKey);
@@ -1866,8 +1886,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               onChange={(e) => setScriptShell(e.target.value)}
               className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
             >
-              <option value="powershell">PowerShell</option>
-              <option value="cmd">CMD</option>
+              {isMac ? <>
+                <option value="sh">sh</option>
+                {["powershell", "cmd"].includes(scriptShell) && <option value={scriptShell}>{scriptShell}（仅 Windows）</option>}
+              </> : <>
+                <option value="powershell">PowerShell</option>
+                <option value="cmd">CMD</option>
+              </>}
               <option value="python">Python</option>
             </select>
             <input
@@ -1881,7 +1906,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             value={scriptBody}
             onChange={(e) => setScriptBody(e.target.value)}
             rows={2}
-            placeholder="输入脚本命令，如 ping -n 4 {{arg}} ..."
+            placeholder={isMac ? "printf hello" : "输入脚本命令，如 ping -n 4 {{arg}} ..."}
             className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
           />
           <div className="flex justify-end">
@@ -2034,7 +2059,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       </div>
                       <div>
                         <div className="text-xs font-medium text-emerald-300">
-                          后台倒计时提醒（到期弹出 Windows 通知）
+                          {isMac ? "倒计时到期时显示 Flint 提醒" : "后台倒计时提醒（到期弹出 Windows 通知）"}
                         </div>
                         <div className="text-[17px] font-semibold text-zinc-50">
                           {item.data.display} · {item.data.label}
@@ -2508,7 +2533,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         setSelectedIdx(idx);
                         openContextMenu(item, e.clientX, e.clientY);
                       }}
-                      title="更多操作 (右键 / Ctrl+K)"
+                      title={`更多操作 (右键 / ${primary}+K)`}
                       className={`rounded-md p-1 text-zinc-400 transition hover:bg-white/12 hover:text-zinc-100 ${
                         isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                       }`}
@@ -2605,7 +2630,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     <button
                       type="button"
                       onClick={() => setPreviewOpen(false)}
-                      title="关闭预览 (Ctrl+P)"
+                      title={`关闭预览 (${primary}+P)`}
                       className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -2659,15 +2684,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       previewData.dir_entries.map((entry) => {
                         const isSubDir = entry.endsWith("/");
                         const cleanName = isSubDir ? entry.slice(0, -1) : entry;
-                        const sep = previewData.path.endsWith("\\") ? "" : "\\";
-                        const fullPath = `${previewData.path}${sep}${cleanName}`;
+                        const fullPath = directoryQuery(previewData.path) + cleanName;
                         return (
                           <button
                             key={entry}
                             type="button"
                             onClick={() => {
                               if (isSubDir) {
-                                onSetQuery(`${fullPath}\\`);
+                                onSetQuery(directoryQuery(fullPath));
                               } else {
                                 invoke("open_file_entry", {
                                   path: fullPath,
@@ -2715,7 +2739,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   <button
                     type="button"
                     onClick={() => setPreviewOpen(false)}
-                    title="关闭预览 (Ctrl+P)"
+                    title={`关闭预览 (${primary}+P)`}
                     className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -2803,7 +2827,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             }}
             className="flint-pressable rounded-md bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
           >
-            右键 / Ctrl+K 更多操作
+            右键 / {primary}+K 更多操作
           </button>
           {canPreviewActive && (
             <button
@@ -2817,14 +2841,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   : "bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
               }`}
             >
-              <Eye className="h-3 w-3" /> {previewOpen ? "关闭预览" : "Ctrl+P 预览"}
+              <Eye className="h-3 w-3" /> {previewOpen ? "关闭预览" : `${primary}+P 预览`}
             </button>
           )}
         </div>
         <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
           <span>ps 进程</span>
           <span className="opacity-40">·</span>
-          <span>w 窗口</span>
+          <span>{isMac ? "Finder" : "w 窗口"}</span>
           <span className="opacity-40">·</span>
           <span>p 项目</span>
           <span className="opacity-40">·</span>
@@ -2832,7 +2856,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           <span className="opacity-40">·</span>
           <span>f 文件</span>
           <span className="opacity-40">·</span>
-          <span>Ctrl+G 跳转</span>
+          <span>{isMac ? "~/ 目录" : "Ctrl+G 跳转"}</span>
         </div>
       </div>
     </div>

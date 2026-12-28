@@ -2,6 +2,8 @@
 
 > **一点即燃** — 基于 **Rust + Tauri v2 + React 19 + Tailwind v4** 的极速 Windows 开发者桌面效率工具。
 
+macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/macos.md)。
+
 将 **Listary 级全盘启动器与 Windows 深度联动** 与 **智能剪贴板 + 全局文本展开 + AI 自动脱敏** 融合在一个常驻系统托盘、毫秒唤出、用完即隐的液态玻璃悬浮命令面板中。
 
 ---

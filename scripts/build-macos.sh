@@ -13,15 +13,21 @@ rustup target list --installed | grep -Fx "$target" || {
 }
 export MACOSX_DEPLOYMENT_TARGET="$(node -p "require('./src-tauri/tauri.macos.conf.json').bundle.macOS.minimumSystemVersion")"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+marker="$(mktemp -t flint-build)"
+trap 'rm -f "$marker"' EXIT
 pnpm tauri build --target "$target" --bundles app,dmg -- --locked
 bundle="$CARGO_TARGET_DIR/$target/release/bundle"
 app="$bundle/macos/Flint.app"
 exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-test -x "$exe"
+[[ -x "$exe" && "$exe" -nt "$marker" ]] || { echo "Missing or stale executable" >&2; exit 1; }
 xcrun lipo -verify_arch "$arch" "$exe"
-version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-dmg="$bundle/dmg/Flint_${version}_${target%%-*}.dmg"
-# Tauri uses x64 for the Intel disk image.
-if [[ "$arch" == x86_64 ]]; then dmg="$bundle/dmg/Flint_${version}_x64.dmg"; fi
+dmg=""
+for image in "$bundle"/dmg/*.dmg; do
+  if [[ -f "$image" && "$image" -nt "$marker" ]]; then
+    [[ -z "$dmg" ]] || { echo "Multiple new images" >&2; exit 1; }
+    dmg="$image"
+  fi
+done
+[[ -n "$dmg" ]] || { echo "Missing or stale disk image" >&2; exit 1; }
 hdiutil verify "$dmg"
 printf '%s\n' "$app" "$dmg"

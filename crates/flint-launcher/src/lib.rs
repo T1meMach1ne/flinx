@@ -1824,11 +1824,7 @@ impl FileIndex {
         };
         let lower_name = name.to_lowercase();
         let is_dir = path.is_dir();
-        #[cfg(target_os = "macos")]
-            if is_dir && (name.starts_with('.') || name == "Library" || lower_name.ends_with(".app")) {
-                continue;
-            }
-            if is_dir && is_skipped_dir_name(&lower_name) {
+        if is_dir && is_skipped_dir_name(&lower_name) {
             return;
         }
         if !is_dir
@@ -1842,6 +1838,13 @@ impl FileIndex {
         // Skip paths inside noisy directories
         let full = path.to_string_lossy().to_string();
         let lower_path = full.to_lowercase();
+        #[cfg(target_os = "macos")]
+        if path.ancestors().skip(1).any(|parent| {
+            parent.file_name().and_then(|name| name.to_str())
+                .is_some_and(|name| is_skipped_dir_name(&name.to_lowercase()))
+        }) {
+            return;
+        }
         if lower_path.contains("\\node_modules\\")
             || lower_path.contains("\\.git\\")
             || lower_path.contains("\\target\\")
@@ -2176,6 +2179,10 @@ fn enumerate_fixed_drives() -> Vec<PathBuf> {
 }
 
 fn is_skipped_dir_name(lower: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if lower.starts_with('.') || lower == "library" || lower.ends_with(".app") {
+        return true;
+    }
     const SKIP: &[&str] = &[
         "windows",
         "$recycle.bin",

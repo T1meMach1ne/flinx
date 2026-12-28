@@ -257,6 +257,49 @@ impl ImageCache {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn remove_verified(path: &Path, digest: &str) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = CString::new(path.file_name().ok_or(io::ErrorKind::InvalidInput)?.as_encoded_bytes())?;
+    let dir = File::options().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY).open(parent)?;
+    let open = || -> io::Result<File> {
+        // The basename has no separators. Both opens and unlink use the same directory.
+        let fd = unsafe {
+            libc::openat(dir.as_raw_fd(), name.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        };
+        if fd < 0 { return Err(io::Error::last_os_error()); }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    };
+    let mut file = open()?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if sha256_hex(&bytes) != digest {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let current = open()?.metadata()?;
+    if before.dev() != current.dev() || before.ino() != current.ino() ||
+        current.nlink() != 1 || before.mtime() != current.mtime() ||
+        before.mtime_nsec() != current.mtime_nsec() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn remove_verified(path: &Path, digest: &str) -> io::Result<()> {
     use std::io::Read;
     let mut options = File::options();
@@ -313,13 +356,36 @@ mod tests {
     use super::*;
 
     fn fixture(f: impl FnOnce(&Path, &ImageCache, &FlintDb)) {
-        let base = std::env::temp_dir().join(format!("flint-cache-{}", uuid::Uuid::new_v4()));
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("flint-cache-{}", uuid::Uuid::new_v4()));
         let cache = ImageCache::new(base.join("images"));
         fs::create_dir_all(&cache.root).unwrap();
         let db = FlintDb::open(base.join("test.db")).unwrap();
         f(&base, &cache, &db);
         drop(db);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_rejects_linked_cache_roots_and_leaf_files() {
+        use std::os::unix::fs::symlink;
+        fixture(|base, cache, db| {
+            let path = cache.store(db, "", b"owned").unwrap();
+            let orig = base.join("original.png");
+            fs::rename(&path, &orig).unwrap();
+            symlink(&orig, &path).unwrap();
+            cache.collect(db);
+            assert!(path.is_symlink());
+            fs::remove_file(&path).unwrap();
+            fs::hard_link(&orig, &path).unwrap();
+            cache.collect(db);
+            assert!(path.exists());
+            fs::remove_file(&path).unwrap();
+            fs::remove_dir(&cache.root).unwrap();
+            symlink(base, &cache.root).unwrap();
+            assert!(cache.store(db, "", b"unsafe").is_err());
+            assert_eq!(fs::read(orig).unwrap(), b"owned");
+        });
     }
 
     fn record(db: &FlintDb, path: &Path, bytes: &[u8], limit: usize) -> i64 {
