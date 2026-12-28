@@ -1555,12 +1555,42 @@ pub fn mac_open(options: &[&str], target: &str) -> Result<(), LauncherError> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn shell_execute(verb: Option<&str>, target: &str) -> Result<(), LauncherError> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb_h = verb.map(HSTRING::from);
+    let verb_ptr = verb_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
+    let target_h = HSTRING::from(target);
+
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            verb_ptr,
+            PCWSTR(target_h.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code <= 32 {
+        return Err(LauncherError::Process(format!(
+            "无法打开 {target} (ShellExecute 错误码 {code})"
+        )));
+    }
+    Ok(())
+}
+
 pub fn launch_path(target: &str) -> Result<(), LauncherError> {
     #[cfg(windows)]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .spawn()?;
+        shell_execute(Some("open"), target)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -1576,19 +1606,9 @@ pub fn launch_path(target: &str) -> Result<(), LauncherError> {
 pub fn launch_as_admin(target: &str) -> Result<(), LauncherError> {
     #[cfg(windows)]
     {
-        let escaped = target.replace('\'', "''");
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &format!("Start-Process -FilePath '{escaped}' -Verb RunAs"),
-            ])
-            .spawn()?;
+        shell_execute(Some("runas"), target)?;
+        return Ok(());
     }
-    #[cfg(windows)]
-    return Ok(());
     #[cfg(not(windows))]
     {
         let _ = target;
@@ -2408,6 +2428,7 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
         "terminal" => {
             #[cfg(windows)]
             {
+                use std::os::windows::process::CommandExt;
                 if Command::new("wt").args(["-d", path]).spawn().is_err() {
                     Command::new("cmd")
                         .args([
@@ -2418,6 +2439,7 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
                             "-Command",
                             &format!("Set-Location '{}'", path),
                         ])
+                        .creation_flags(0x08000000)
                         .spawn()?;
                 }
             }
