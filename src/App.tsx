@@ -1,3 +1,4 @@
+import { isMac, primary, primaryPressed, launcherKey, clipboardKey } from "./platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -25,9 +26,9 @@ import type {
 } from "./types/flint";
 
 const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
-  { id: "launcher", label: "启动器", shortcut: "Alt+Space", icon: Terminal },
-  { id: "clipboard", label: "剪贴板", shortcut: "Alt+V", icon: ClipboardList },
-  { id: "settings", label: "设置", shortcut: "Ctrl+,", icon: Settings },
+  { id: "launcher", label: "启动器", shortcut: launcherKey, icon: Terminal },
+  { id: "clipboard", label: "剪贴板", shortcut: clipboardKey, icon: ClipboardList },
+  { id: "settings", label: "设置", shortcut: `${primary}+,`, icon: Settings },
 ];
 
 const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
@@ -96,6 +97,9 @@ export default function App() {
     refreshStatus();
 
     const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    const unlistenNotice = inTauri
+      ? listen<string>("flint://notice", ({ payload }) => notify(payload))
+      : Promise.resolve(() => {});
     const unlistenMode = inTauri
       ? listen<string>("flint://switch-mode", (event) => {
           const next = event.payload as FlintMode;
@@ -146,7 +150,7 @@ export default function App() {
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "F5" || (e.ctrlKey && ["r", "p", "s"].includes(e.key.toLowerCase()))) {
+      if (e.key === "F5" || (primaryPressed(e) && ["r", "p", "s"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
         return;
       }
@@ -165,10 +169,10 @@ export default function App() {
           const idx = MODES.findIndex((m) => m.id === prev);
           return MODES[(idx + (e.shiftKey ? -1 : 1) + MODES.length) % MODES.length].id;
         });
-      } else if (e.ctrlKey && e.key === ",") {
+      } else if (primaryPressed(e) && e.key === ",") {
         e.preventDefault();
         setMode("settings");
-      } else if (e.ctrlKey && ["1", "2", "3"].includes(e.key)) {
+      } else if (primaryPressed(e) && ["1", "2", "3"].includes(e.key)) {
         e.preventDefault();
         setMode(MODES[Number(e.key) - 1].id);
       }
@@ -179,6 +183,7 @@ export default function App() {
     return () => {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
+      unlistenNotice.then((fn) => fn());
       unlistenMode.then((fn) => fn());
       unlistenPrefill.then((fn) => fn());
       unlistenClip.then((fn) => fn());
@@ -216,7 +221,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="h-screen w-screen select-none overflow-hidden">
-        {panel && !maximized && (Object.keys(RESIZE_AREAS) as (keyof typeof RESIZE_AREAS)[]).map((direction) => (
+        {panel && !isMac && !maximized && (Object.keys(RESIZE_AREAS) as (keyof typeof RESIZE_AREAS)[]).map((direction) => (
           <div
             key={direction}
             aria-hidden="true"
@@ -230,7 +235,7 @@ export default function App() {
         ))}
         <div
           className={`flint-shell relative flex h-full w-full flex-col overflow-hidden ${
-            maximized ? "rounded-none !border-0" : "rounded-[8px]"
+            maximized || isMac ? "rounded-none !border-0" : "rounded-[8px]"
           }`}
         >
           {/* Anodized micro-grain & luminous top edge specular catch-light */}
@@ -472,7 +477,7 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center gap-3 text-zinc-400/80">
-                <span>Ctrl+1..3 切换</span>
+                <span>{primary}+1..3 切换</span>
                 <span>Esc 隐藏</span>
               </div>
             </div>

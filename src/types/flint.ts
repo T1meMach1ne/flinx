@@ -175,6 +175,34 @@ export interface PortInfo {
   memory_mb: number;
 }
 
+export interface ProcessEntry {
+  pid: number;
+  name: string;
+  memory_mb: number;
+  exe_path?: string | null;
+  cmd_preview?: string | null;
+  score?: number;
+  matched_indices?: number[];
+}
+
+export interface FilePreview {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  size_bytes: number;
+  modified_at?: number | null;
+  kind: "text" | "image" | "dir" | "binary";
+  language?: string | null;
+  text_content?: string | null;
+  line_count?: number | null;
+  truncated: boolean;
+  image_data_url?: string | null;
+  image_width?: number | null;
+  image_height?: number | null;
+  dir_entries: string[];
+  dir_total_count?: number | null;
+}
+
 export interface AppEntry {
   name: string;
   path: string;
@@ -301,6 +329,7 @@ export interface ScriptRunResult {
 export interface LauncherSearchResult {
   utilities: QuickUtilityResult[];
   ports: PortInfo[];
+  processes?: ProcessEntry[];
   snippets: Snippet[];
   scripts?: ScriptCommand[];
   apps: AppEntry[];

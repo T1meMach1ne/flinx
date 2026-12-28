@@ -40,12 +40,19 @@ pub struct BookmarkEntry {
 }
 
 /// Scan VS Code, Cursor, and JetBrains IDEs' recent projects read-only from local user config.
+fn application_data(variable: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os(variable).map(PathBuf::from)
+    }
+}
+
 pub fn scan_ide_recent_projects() -> Vec<IdeProject> {
     let mut results = Vec::new();
     let mut seen = HashSet::<String>::new();
 
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let base = PathBuf::from(&appdata);
+    if let Some(base) = application_data("APPDATA") {
         // 1. VS Code & Cursor state.vscdb
         for (folder, ide, label) in [
             ("Code", "vscode", "VS Code"),
@@ -159,9 +166,9 @@ fn collect_jetbrains_recent(
         let ide_label = simplify_jetbrains_label(prod_name);
 
         for raw_key in extract_xml_attr_values(&xml, "key=\"") {
-            let expanded = raw_key
-                .replace("$USER_HOME$", &user_home)
-                .replace('/', "\\");
+            let expanded = raw_key.replace("$USER_HOME$", &user_home);
+            #[cfg(windows)]
+            let expanded = expanded.replace('/', "\\");
             let p = Path::new(&expanded);
             if !p.is_dir() {
                 continue;
@@ -343,7 +350,11 @@ pub fn open_ide_project(
                 }
                 crate::launch_path(path)
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                crate::mac_open(&["-a", ide_label.unwrap_or("IntelliJ IDEA")], path)
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = ide_label;
                 crate::launch_path(path)
@@ -359,8 +370,14 @@ pub fn scan_browser_bookmarks() -> Vec<BookmarkEntry> {
     let mut out = Vec::new();
     let mut seen_urls = HashSet::<String>::new();
 
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        let base = PathBuf::from(local_app);
+    if let Some(base) = application_data("LOCALAPPDATA") {
+        #[cfg(target_os = "macos")]
+        let candidates = [
+            ("Chrome", base.join("Google/Chrome/Default/Bookmarks")),
+            ("Edge", base.join("Microsoft Edge/Default/Bookmarks")),
+            ("Brave", base.join("BraveSoftware/Brave-Browser/Default/Bookmarks")),
+        ];
+        #[cfg(not(target_os = "macos"))]
         let candidates = [
             ("Chrome", base.join(r"Google\Chrome\User Data\Default\Bookmarks")),
             ("Edge", base.join(r"Microsoft\Edge\User Data\Default\Bookmarks")),

@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Activity,
   AppWindow,
+  ArrowUp,
   Bookmark,
   Calculator,
+  ChevronRight,
   Clock,
   Code2,
   Columns2,
@@ -12,6 +15,7 @@ import {
   CornerDownLeft,
   Edit3,
   ExternalLink,
+  Eye,
   File,
   FileCode2,
   Folder,
@@ -41,11 +45,13 @@ import type {
   AppEntry,
   BookmarkEntry,
   FileEntry,
+  FilePreview,
   GitProject,
   IdeProject,
   LauncherSearchResult,
   ParsedTimerSpec,
   PortInfo,
+  ProcessEntry,
   QuickUtilityResult,
   ScriptCommand,
   ScriptPreset,
@@ -66,7 +72,7 @@ type BuiltinCmd = {
   title: string;
   subtitle: string;
   keywords: string;
-  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "new_snippet" | "new_script" | "refresh";
+  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "processes" | "new_snippet" | "new_script" | "refresh";
 };
 
 const BUILTIN_COMMANDS: BuiltinCmd[] = [
@@ -106,6 +112,13 @@ const BUILTIN_COMMANDS: BuiltinCmd[] = [
     icon: "ports",
   },
   {
+    id: "processes",
+    title: "进程管理与内存排行 (ps / kill)",
+    subtitle: "输入 ps 或 kill <名称> 按内存排序并一键终止进程",
+    keywords: "ps proc kill task process memory 进程 内存 杀进程",
+    icon: "processes",
+  },
+  {
     id: "new_snippet",
     title: "新建快捷片段 / 全局自动展开词",
     subtitle: "支持 {{date}} {{uuid}} {{clipboard}} {{cursor}} 与全局 ;展开",
@@ -132,6 +145,7 @@ type UnifiedItem =
   | { kind: "timer"; id: string; section: string; score: number; data: ParsedTimerSpec }
   | { kind: "utility"; id: string; section: string; score: number; data: QuickUtilityResult }
   | { kind: "port"; id: string; section: string; score: number; data: PortInfo }
+  | { kind: "process"; id: string; section: string; score: number; data: ProcessEntry }
   | { kind: "window"; id: string; section: string; score: number; data: WindowEntry }
   | { kind: "syscmd"; id: string; section: string; score: number; data: SystemCommandEntry }
   | { kind: "app"; id: string; section: string; score: number; data: AppEntry }
@@ -227,11 +241,64 @@ function fileExtBadge(name: string): { label: string; color: string } | null {
   return null;
 }
 
+function formatMemoryMb(mb: number): string {
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatModifiedTime(ms?: number | null): string | null {
+  if (!ms) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function parsePathBreadcrumbs(raw: string): { label: string; target: string }[] | null {
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z]:[\\/]/.test(trimmed)) return null;
+  const normalized = trimmed.replace(/\//g, "\\");
+  const lastSep = normalized.lastIndexOf("\\");
+  const dirPart = lastSep >= 2 ? normalized.slice(0, lastSep + 1) : `${normalized.slice(0, 2)}\\`;
+  const parts = dirPart.split("\\").filter(Boolean);
+  if (parts.length === 0) return null;
+  const crumbs: { label: string; target: string }[] = [];
+  let acc = "";
+  for (let i = 0; i < parts.length; i++) {
+    acc = i === 0 ? `${parts[0]}\\` : `${acc}${parts[i]}\\`;
+    crumbs.push({ label: parts[i], target: acc });
+  }
+  return crumbs;
+}
+
+function parentDirectoryQuery(raw: string): string | null {
+  const crumbs = parsePathBreadcrumbs(raw);
+  if (!crumbs || crumbs.length <= 1) return null;
+  const normalized = raw.trim().replace(/\//g, "\\");
+  // If user has typed a filter after trailing `\`, first clear filter to current dir; otherwise step up.
+  if (!normalized.endsWith("\\")) {
+    return crumbs[crumbs.length - 1].target;
+  }
+  return crumbs[crumbs.length - 2].target;
+}
+
 export default function LauncherView({ query, onSetQuery, onNotify }: LauncherViewProps) {
   const [data, setData] = useState<LauncherSearchResult | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showAllPorts, setShowAllPorts] = useState(false);
   const [manualPorts, setManualPorts] = useState<PortInfo[]>([]);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewData, setPreviewData] = useState<FilePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
   const [showSnippetForm, setShowSnippetForm] = useState(false);
   const [editingSnippetId, setEditingSnippetId] = useState<number | null>(null);
   const [snipTitle, setSnipTitle] = useState("");
@@ -384,6 +451,16 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         });
       }
 
+      for (const proc of data.processes ?? []) {
+        list.push({
+          kind: "process",
+          id: `proc-${proc.pid}`,
+          section: q === "ps" || q === "proc" || q === "kill" ? "进程内存排行 (按占用降序)" : "匹配进程",
+          score: 7900 + (proc.score ?? 0),
+          data: proc,
+        });
+      }
+
       if (q) {
         const ranked: UnifiedItem[] = [];
         for (const w of data.windows ?? []) {
@@ -444,7 +521,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           ranked.push({
             kind: "file",
             id: `file-${f.path}`,
-            section: "最佳匹配",
+            section: /^[a-z]:[\\/]/i.test(q) ? "目录浏览" : "最佳匹配",
             score: f.score ?? 0,
             data: f,
           });
@@ -468,7 +545,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           });
         }
         ranked.sort((a, b) => b.score - a.score);
-        list.push(...ranked.slice(0, 22));
+        list.push(...ranked.slice(0, /^[a-z]:[\\/]/i.test(q) ? 80 : 22));
       } else {
         for (const app of data.apps) {
           list.push({
@@ -521,6 +598,12 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     const isSpecializedPrefix =
       q === "w" ||
       q.startsWith("w ") ||
+      q === "ps" ||
+      q.startsWith("ps ") ||
+      q === "proc" ||
+      q.startsWith("proc ") ||
+      q === "kill" ||
+      q.startsWith("kill ") ||
       q === "bm" ||
       q.startsWith("bm ") ||
       q === "p" ||
@@ -642,6 +725,20 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               if (showAllPorts) loadManualPorts();
             }
             break;
+          case "process":
+            if (secondary) {
+              if (item.data.exe_path) {
+                await invoke("reveal_in_explorer", { path: item.data.exe_path });
+                onNotify(`已定位 ${item.data.name}`);
+              } else {
+                await copyValue(String(item.data.pid), "PID");
+              }
+            } else {
+              const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
+              onNotify(msg);
+              fetchLauncher();
+            }
+            break;
           case "window": {
             const act = secondary ? "topmost" : "activate";
             const msg = await invoke<string>("run_window_action", {
@@ -754,6 +851,8 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             } else if (id === "ports") {
               if (showAllPorts) setShowAllPorts(false);
               else await loadManualPorts();
+            } else if (id === "processes") {
+              onSetQuery("ps ");
             } else if (id === "new_snippet") {
               setEditingSnippetId(null);
               setSnipTitle("");
@@ -934,6 +1033,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             });
           }
           actions.push(
+            {
+              id: "preview",
+              label: previewOpen ? "关闭原地预览" : "原地预览内容",
+              shortcut: "Ctrl+P",
+              icon: Eye,
+              run: () => setPreviewOpen((v) => !v),
+            },
             {
               id: "reveal",
               label: "打开所在文件夹并选中",
@@ -1226,6 +1332,44 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             },
           ];
 
+        case "process": {
+          const actions: ContextAction[] = [
+            {
+              id: "kill",
+              label: `结束进程 ${item.data.name}`,
+              shortcut: "Enter",
+              danger: true,
+              icon: Skull,
+              run: () => executeItem(item, false),
+            },
+          ];
+          if (item.data.exe_path) {
+            actions.push(
+              {
+                id: "reveal",
+                label: "打开程序所在文件夹",
+                shortcut: "Shift+Enter",
+                icon: FolderOpen,
+                run: () => executeItem(item, true),
+              },
+              {
+                id: "copy_exe",
+                label: "复制可执行路径",
+                shortcut: "Ctrl+Shift+C",
+                icon: Copy,
+                run: () => copyValue(item.data.exe_path!, "路径"),
+              }
+            );
+          }
+          actions.push({
+            id: "copy_pid",
+            label: `复制 PID (${item.data.pid})`,
+            icon: Copy,
+            run: () => copyValue(String(item.data.pid), "PID"),
+          });
+          return actions;
+        }
+
         case "utility":
           return [
             {
@@ -1249,7 +1393,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           ];
       }
     },
-    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, query]
+    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, previewOpen, query]
   );
 
   const openContextMenu = useCallback(
@@ -1327,7 +1471,49 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return;
       }
 
+      if (e.ctrlKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPreviewOpen((v) => !v);
+        return;
+      }
+
+      if (
+        (e.altKey && e.key === "ArrowLeft") ||
+        (e.ctrlKey && e.key === "Backspace")
+      ) {
+        const up = parentDirectoryQuery(query);
+        if (up) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSetQuery(up);
+          return;
+        }
+      }
+
       if (items.length === 0) return;
+
+      if (e.key === "ArrowRight" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const active = items[selectedIdx];
+        const drillPath =
+          active?.kind === "file" && active.data.is_dir
+            ? active.data.path
+            : active?.kind === "project" || active?.kind === "ide"
+            ? active.data.path
+            : null;
+        if (drillPath) {
+          const el = document.activeElement;
+          const atInputEnd =
+            !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+            (el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
+          if (atInputEnd) {
+            e.preventDefault();
+            const nextPath = drillPath.endsWith("\\") ? drillPath : `${drillPath}\\`;
+            onSetQuery(nextPath);
+            return;
+          }
+        }
+      }
 
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -1347,6 +1533,9 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         ) {
           e.preventDefault();
           copyValue(active.data.path, "路径");
+        } else if (active?.kind === "process" && active.data.exe_path) {
+          e.preventDefault();
+          copyValue(active.data.exe_path, "路径");
         }
         return;
       }
@@ -1393,6 +1582,8 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     menuActions,
     openContextMenu,
     copyValue,
+    query,
+    onSetQuery,
   ]);
 
   const handleSaveScript = async () => {
@@ -1453,6 +1644,54 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
   const activeItem = items[selectedIdx] ?? null;
 
+  const previewTargetPath = useMemo(() => {
+    if (!activeItem) return null;
+    if (
+      activeItem.kind === "file" ||
+      activeItem.kind === "project" ||
+      activeItem.kind === "ide"
+    ) {
+      return activeItem.data.path;
+    }
+    return null;
+  }, [activeItem]);
+
+  const canPreviewActive =
+    previewTargetPath !== null ||
+    activeItem?.kind === "snippet" ||
+    activeItem?.kind === "script";
+
+  useEffect(() => {
+    if (!previewOpen || !previewTargetPath || !isTauri()) {
+      setPreviewData(null);
+      setPreviewLoading(false);
+      setPreviewError(null);
+      return;
+    }
+    const seq = ++previewSeqRef.current;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const timer = window.setTimeout(() => {
+      invoke<FilePreview>("preview_local_file", { path: previewTargetPath })
+        .then((res) => {
+          if (previewSeqRef.current === seq) {
+            setPreviewData(res);
+            setPreviewLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (previewSeqRef.current === seq) {
+            setPreviewData(null);
+            setPreviewError(String(err));
+            setPreviewLoading(false);
+          }
+        });
+    }, 65);
+    return () => window.clearTimeout(timer);
+  }, [previewOpen, previewTargetPath]);
+
+  const pathBreadcrumbs = useMemo(() => parsePathBreadcrumbs(query), [query]);
+
   const actionHint = useMemo(() => {
     if (!activeItem) return { primary: "Enter 执行", secondary: null as string | null };
     switch (activeItem.kind) {
@@ -1462,22 +1701,24 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         return { primary: "↵ 复制结果", secondary: null };
       case "port":
         return { primary: "↵ 结束进程", secondary: "⇧↵ 复制 PID" };
+      case "process":
+        return { primary: "↵ 结束进程", secondary: "⇧↵ 定位程序" };
       case "window":
         return { primary: "↵ 切换窗口", secondary: "⇧↵ 置顶 / 右键分屏" };
       case "syscmd":
         return { primary: "↵ 执行系统指令", secondary: null };
       case "ide":
-        return { primary: `↵ ${activeItem.data.ide_label} 打开`, secondary: "⇧↵ 终端" };
+        return { primary: `↵ ${activeItem.data.ide_label} 打开`, secondary: "→ 浏览 · ⇧↵ 终端" };
       case "bookmark":
         return { primary: "↵ 打开书签", secondary: "⇧↵ 复制链接" };
       case "project":
-        return { primary: "↵ VS Code", secondary: "⇧↵ 终端" };
+        return { primary: "↵ VS Code", secondary: "→ 浏览 · ⇧↵ 终端" };
       case "app":
         return { primary: "↵ 启动应用", secondary: null };
       case "file":
         return {
           primary: data?.active_file_dialog ? "↵ 跳转至文件对话框" : "↵ 打开",
-          secondary: "⇧↵ 定位文件夹",
+          secondary: activeItem.data.is_dir ? "→ 钻取 · ⇧↵ 定位" : "⇧↵ 定位文件夹",
         };
       case "snippet":
         return { primary: "↵ 展开粘贴", secondary: "⇧↵ 仅复制" };
@@ -1715,8 +1956,47 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         )}
       </AnimatePresence>
 
-      {/* Unified Listary-style Command List */}
-      <div className="flint-scroll-mask flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
+      {/* Path Drill-Down Breadcrumb Bar */}
+      {pathBreadcrumbs && (
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.025] px-4 py-1.5 text-xs">
+          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+            {pathBreadcrumbs.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const up = parentDirectoryQuery(query);
+                  if (up) onSetQuery(up);
+                }}
+                title="返回上级目录 (Alt+←)"
+                className="flint-pressable mr-1 flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+              >
+                <ArrowUp className="h-3 w-3" /> 上级
+              </button>
+            )}
+            {pathBreadcrumbs.map((c, i) => (
+              <div key={c.target} className="flex shrink-0 items-center gap-1">
+                {i > 0 && <ChevronRight className="h-3 w-3 text-zinc-600" />}
+                <button
+                  type="button"
+                  onClick={() => onSetQuery(c.target)}
+                  className={`flint-pressable rounded px-1.5 py-0.5 font-mono transition ${
+                    i === pathBreadcrumbs.length - 1
+                      ? "bg-amber-500/15 font-medium text-amber-200"
+                      : "text-zinc-400 hover:bg-white/8 hover:text-zinc-100"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              </div>
+            ))}
+          </div>
+          <span className="shrink-0 font-mono text-[11px] text-zinc-500">→ 钻取 · Alt+← 返回</span>
+        </div>
+      )}
+
+      {/* Main Split Area: Unified Command List + Optional Quick Preview Side Pane */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flint-scroll-mask min-w-0 flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
             <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -2133,6 +2413,40 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       </>
                     )}
 
+                    {item.kind === "process" && (
+                      <>
+                        <div
+                          className={`flex h-7 w-[72px] shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
+                            item.data.memory_mb >= 512
+                              ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
+                              : item.data.memory_mb >= 150
+                              ? "border-amber-500/30 bg-amber-500/12 text-amber-300"
+                              : "border-sky-500/25 bg-sky-500/10 text-sky-300"
+                          }`}
+                        >
+                          {formatMemoryMb(item.data.memory_mb)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-medium text-zinc-100">
+                              <HighlightedText
+                                text={item.data.name}
+                                indices={item.data.matched_indices}
+                              />
+                            </span>
+                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs text-zinc-400 tabular-nums">
+                              PID {item.data.pid}
+                            </span>
+                          </div>
+                          {(item.data.cmd_preview || item.data.exe_path) && (
+                            <div className="truncate font-mono text-xs text-zinc-500">
+                              {item.data.cmd_preview || item.data.exe_path}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+
                     {item.kind === "builtin" && (
                       <>
                         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
@@ -2141,6 +2455,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           {item.data.icon === "pwd" && <Sparkles className="h-3.5 w-3.5 text-emerald-300" />}
                           {item.data.icon === "ip" && <Wifi className="h-3.5 w-3.5 text-violet-300" />}
                           {item.data.icon === "ports" && <Network className="h-3.5 w-3.5 text-emerald-300" />}
+                          {item.data.icon === "processes" && <Activity className="h-3.5 w-3.5 text-rose-300" />}
                           {item.data.icon === "new_snippet" && <Plus className="h-3.5 w-3.5 text-amber-300" />}
                           {item.data.icon === "new_script" && <Terminal className="h-3.5 w-3.5 text-emerald-300" />}
                           {item.data.icon === "refresh" && <RefreshCw className="h-3.5 w-3.5 text-zinc-300" />}
@@ -2175,7 +2490,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                   {/* Right quick actions + more menu trigger + Alt+1..9 */}
                   <div className="relative z-10 flex shrink-0 items-center gap-1.5">
-                    {item.kind === "port" && (
+                    {(item.kind === "port" || item.kind === "process") && (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2201,7 +2516,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       <MoreHorizontal className="h-3.5 w-3.5" />
                     </button>
 
-                    {idx < 9 && item.kind !== "port" && (
+                    {idx < 9 && item.kind !== "port" && item.kind !== "process" && (
                       <span
                         className={`flint-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
                           isSelected
@@ -2218,6 +2533,204 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             );
           })
         )}
+      </div>
+
+      {/* Inline Quick Preview Side Pane (Ctrl+P) */}
+      <AnimatePresence initial={false}>
+        {previewOpen && canPreviewActive && activeItem && (
+          <motion.aside
+            initial={{ opacity: 0, width: 0 }}
+            animate={{ opacity: 1, width: "44%" }}
+            exit={{ opacity: 0, width: 0 }}
+            transition={{ type: "spring", bounce: 0, duration: 0.24 }}
+            className="flex h-full shrink-0 flex-col overflow-hidden border-l border-white/[0.08] bg-black/25"
+          >
+            {previewTargetPath ? (
+              <div className="flex h-full min-w-0 flex-col p-3 gap-2">
+                <div className="flex items-start justify-between gap-2 border-b border-white/[0.07] pb-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-zinc-100">
+                        {previewData?.name ?? previewTargetPath.split(/[\\/]/).pop()}
+                      </span>
+                      {previewData?.language && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                          {previewData.language}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400 tabular-nums">
+                      {previewData && !previewData.is_dir && (
+                        <span>{formatFileSize(previewData.size_bytes)}</span>
+                      )}
+                      {previewData?.is_dir && previewData.dir_total_count != null && (
+                        <span>共 {previewData.dir_total_count} 项</span>
+                      )}
+                      {previewData?.line_count != null && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>
+                            {previewData.line_count}
+                            {previewData.truncated ? "+" : ""} 行
+                          </span>
+                        </>
+                      )}
+                      {previewData?.image_width && previewData?.image_height && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>
+                            {previewData.image_width}×{previewData.image_height}
+                          </span>
+                        </>
+                      )}
+                      {formatModifiedTime(previewData?.modified_at) && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>{formatModifiedTime(previewData?.modified_at)}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {previewData?.kind === "text" && previewData.text_content && (
+                      <button
+                        type="button"
+                        onClick={() => copyValue(previewData.text_content!, "预览内容")}
+                        title="复制预览文本"
+                        className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen(false)}
+                      title="关闭预览 (Ctrl+P)"
+                      className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {previewLoading ? (
+                  <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+                    正在读取预览...
+                  </div>
+                ) : previewError ? (
+                  <div className="flex flex-1 items-center justify-center px-3 text-center text-xs text-zinc-500">
+                    无法预览：{previewError}
+                  </div>
+                ) : previewData?.kind === "text" ? (
+                  <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+                    <pre className="min-h-0 flex-1 overflow-auto whitespace-pre rounded-xl border border-white/[0.07] bg-black/40 p-2.5 font-mono text-xs leading-relaxed text-zinc-200 select-text">
+                      {(previewData.text_content ?? "").split("\n").map((line, i) => (
+                        <div key={i} className="flex gap-2.5">
+                          <span className="w-6 shrink-0 select-none text-right text-zinc-600 tabular-nums">
+                            {i + 1}
+                          </span>
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                            {line || " "}
+                          </span>
+                        </div>
+                      ))}
+                    </pre>
+                    {previewData.truncated && (
+                      <div className="text-[11px] text-zinc-500">
+                        已截取前 120 行 / 32 KB · 按 Enter 用默认程序打开完整文件
+                      </div>
+                    )}
+                  </div>
+                ) : previewData?.kind === "image" && previewData.image_data_url ? (
+                  <div className="flex flex-1 items-center justify-center rounded-xl border border-white/[0.07] bg-black/35 p-3">
+                    <img
+                      src={previewData.image_data_url}
+                      alt={previewData.name}
+                      className="max-h-full max-w-full rounded-lg object-contain shadow-md"
+                    />
+                  </div>
+                ) : previewData?.kind === "dir" ? (
+                  <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto rounded-xl border border-white/[0.07] bg-black/30 p-2">
+                    {previewData.dir_entries.length === 0 ? (
+                      <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+                        空目录
+                      </div>
+                    ) : (
+                      previewData.dir_entries.map((entry) => {
+                        const isSubDir = entry.endsWith("/");
+                        const cleanName = isSubDir ? entry.slice(0, -1) : entry;
+                        const sep = previewData.path.endsWith("\\") ? "" : "\\";
+                        const fullPath = `${previewData.path}${sep}${cleanName}`;
+                        return (
+                          <button
+                            key={entry}
+                            type="button"
+                            onClick={() => {
+                              if (isSubDir) {
+                                onSetQuery(`${fullPath}\\`);
+                              } else {
+                                invoke("open_file_entry", {
+                                  path: fullPath,
+                                  reveal: false,
+                                  query: null,
+                                }).catch((e) => onNotify(String(e)));
+                              }
+                            }}
+                            className="flint-pressable flex items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-300 hover:bg-white/8 hover:text-zinc-100"
+                          >
+                            {isSubDir ? (
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                            ) : (
+                              <File className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                            )}
+                            <span className="truncate font-mono">{cleanName}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                    {previewData.truncated && (
+                      <div className="px-2 pt-1 text-[11px] text-zinc-500">
+                        仅展示前 24 项 · 按 → 钻取全部内容
+                      </div>
+                    )}
+                  </div>
+                ) : previewData?.kind === "binary" ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-black/30 p-4 text-center">
+                    <File className="h-8 w-8 text-zinc-500" />
+                    <div className="text-xs font-medium text-zinc-300">
+                      二进制文件，不支持文本预览
+                    </div>
+                    <div className="break-all font-mono text-[11px] text-zinc-500">
+                      {previewData.path}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : activeItem.kind === "snippet" || activeItem.kind === "script" ? (
+              <div className="flex h-full min-w-0 flex-col gap-2 p-3">
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
+                  <span className="truncate text-sm font-medium text-zinc-100">
+                    {activeItem.data.title}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOpen(false)}
+                    title="关闭预览 (Ctrl+P)"
+                    className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/[0.07] bg-black/40 p-2.5 font-mono text-xs leading-relaxed text-zinc-200 select-text">
+                  {activeItem.kind === "snippet"
+                    ? activeItem.data.body
+                    : activeItem.data.rendered_preview ?? activeItem.data.script}
+                </pre>
+              </div>
+            ) : null}
+          </motion.aside>
+        )}
+      </AnimatePresence>
       </div>
 
       {/* Floating Right-Click / Ctrl+K Context Action Menu */}
@@ -2292,8 +2805,25 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           >
             右键 / Ctrl+K 更多操作
           </button>
+          {canPreviewActive && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreviewOpen((v) => !v);
+              }}
+              className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] ${
+                previewOpen
+                  ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
+                  : "bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+              }`}
+            >
+              <Eye className="h-3 w-3" /> {previewOpen ? "关闭预览" : "Ctrl+P 预览"}
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
+          <span>ps 进程</span>
+          <span className="opacity-40">·</span>
           <span>w 窗口</span>
           <span className="opacity-40">·</span>
           <span>p 项目</span>

@@ -66,6 +66,10 @@ pub fn run_script_command(
     working_dir: Option<&str>,
 ) -> Result<ScriptRunResult, LauncherError> {
     let start = std::time::Instant::now();
+    #[cfg(target_os = "macos")]
+    if !matches!(shell.to_ascii_lowercase().as_str(), "sh" | "python" | "py") {
+        return Err(LauncherError::Process("此脚本需要 Windows，请改用 sh 或 Python 3".into()));
+    }
     let mut cmd = match shell.to_lowercase().as_str() {
         "cmd" => {
             let mut c = Command::new("cmd");
@@ -73,7 +77,7 @@ pub fn run_script_command(
             c
         }
         "python" | "py" => {
-            let mut c = Command::new("python");
+            let mut c = Command::new(if cfg!(target_os = "macos") { "python3" } else { "python" });
             c.args(["-c", script]);
             c
         }
@@ -212,6 +216,38 @@ pub struct PortInfo {
     pub pid: u32,
     pub process_name: String,
     pub memory_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub name: String,
+    pub memory_mb: f64,
+    pub exe_path: Option<String>,
+    pub cmd_preview: Option<String>,
+    #[serde(default)]
+    pub score: i32,
+    #[serde(default)]
+    pub matched_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilePreview {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_at: Option<i64>,
+    pub kind: String,
+    pub language: Option<String>,
+    pub text_content: Option<String>,
+    pub line_count: Option<usize>,
+    pub truncated: bool,
+    pub image_data_url: Option<String>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
+    pub dir_entries: Vec<String>,
+    pub dir_total_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -785,6 +821,315 @@ pub fn kill_process_by_pid(pid: u32) -> Result<String, LauncherError> {
     }
 }
 
+pub fn list_processes(filter: Option<&str>, limit: usize) -> Vec<ProcessEntry> {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let self_pid = std::process::id();
+    let q = filter.map(|s| s.trim()).unwrap_or("");
+    let q_lower = q.to_lowercase();
+
+    let mut out = Vec::new();
+    for (pid, proc_info) in sys.processes() {
+        let pid_u32 = pid.as_u32();
+        if pid_u32 == 0 || pid_u32 == 4 || pid_u32 == self_pid {
+            continue;
+        }
+        let name = proc_info.name().to_string_lossy().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let memory_mb =
+            (((proc_info.memory() as f64) / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+        let exe_path = proc_info.exe().map(|p| p.to_string_lossy().to_string());
+        let cmd_args: Vec<String> = proc_info
+            .cmd()
+            .iter()
+            .skip(1)
+            .take(6)
+            .map(|a| a.to_string_lossy().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let cmd_preview = if cmd_args.is_empty() {
+            None
+        } else {
+            let joined = cmd_args.join(" ");
+            let trimmed: String = joined.chars().take(140).collect();
+            Some(trimmed)
+        };
+
+        let (score, matched_indices) = if q.is_empty() {
+            (0, Vec::new())
+        } else {
+            let pid_str = pid_u32.to_string();
+            let (py_full, py_init) = compute_pinyin(&name);
+            if pid_str == q_lower {
+                (1200, Vec::new())
+            } else if let Some(m) = listary_match(q, &name, &py_full, &py_init, "") {
+                (m.score, m.matched_indices)
+            } else if pid_str.contains(&q_lower) {
+                (700, Vec::new())
+            } else if cmd_preview
+                .as_deref()
+                .is_some_and(|c| c.to_lowercase().contains(&q_lower))
+            {
+                (520, Vec::new())
+            } else if exe_path
+                .as_deref()
+                .is_some_and(|p| p.to_lowercase().contains(&q_lower))
+            {
+                (420, Vec::new())
+            } else {
+                continue;
+            }
+        };
+
+        out.push(ProcessEntry {
+            pid: pid_u32,
+            name,
+            memory_mb,
+            exe_path,
+            cmd_preview,
+            score,
+            matched_indices,
+        });
+    }
+
+    if q.is_empty() {
+        out.sort_by(|a, b| {
+            b.memory_mb
+                .total_cmp(&a.memory_mb)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+    } else {
+        out.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| b.memory_mb.total_cmp(&a.memory_mb))
+        });
+    }
+    out.truncate(limit);
+    out
+}
+
+fn detect_preview_language(ext: &str) -> Option<&'static str> {
+    match ext {
+        "rs" => Some("Rust"),
+        "ts" | "tsx" | "mts" | "cts" => Some("TypeScript"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("JavaScript"),
+        "json" | "jsonc" => Some("JSON"),
+        "toml" => Some("TOML"),
+        "yml" | "yaml" => Some("YAML"),
+        "md" | "markdown" => Some("Markdown"),
+        "py" => Some("Python"),
+        "java" => Some("Java"),
+        "kt" | "kts" => Some("Kotlin"),
+        "go" => Some("Go"),
+        "c" | "h" => Some("C"),
+        "cpp" | "cc" | "cxx" | "hpp" => Some("C++"),
+        "cs" => Some("C#"),
+        "css" | "scss" | "less" => Some("CSS"),
+        "html" | "htm" => Some("HTML"),
+        "xml" | "svg" | "plist" => Some("XML"),
+        "sql" => Some("SQL"),
+        "sh" | "bash" | "zsh" => Some("Shell"),
+        "ps1" | "psm1" => Some("PowerShell"),
+        "bat" | "cmd" => Some("Batch"),
+        "ini" | "conf" | "cfg" | "env" | "properties" => Some("Config"),
+        "txt" | "log" | "csv" | "gitignore" | "editorconfig" => Some("Text"),
+        _ => None,
+    }
+}
+
+pub fn preview_file(path: &str) -> Result<FilePreview, LauncherError> {
+    use image::{GenericImageView, ImageFormat};
+    use std::io::Read;
+
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p)?;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    let modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+
+    if meta.is_dir() {
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        let mut total = 0usize;
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for entry in rd.flatten() {
+                total += 1;
+                if total <= 300 {
+                    let ep = entry.path();
+                    if let Some(n) = ep.file_name().and_then(|s| s.to_str()) {
+                        if ep.is_dir() {
+                            dirs.push(format!("{n}/"));
+                        } else {
+                            files.push(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        dirs.sort_by_key(|s| s.to_lowercase());
+        files.sort_by_key(|s| s.to_lowercase());
+        dirs.extend(files);
+        let truncated = total > 24;
+        dirs.truncate(24);
+        return Ok(FilePreview {
+            path: path.to_string(),
+            name,
+            is_dir: true,
+            size_bytes: 0,
+            modified_at,
+            kind: "dir".to_string(),
+            language: None,
+            text_content: None,
+            line_count: None,
+            truncated,
+            image_data_url: None,
+            image_width: None,
+            image_height: None,
+            dir_entries: dirs,
+            dir_total_count: Some(total),
+        });
+    }
+
+    let size_bytes = meta.len();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    // Image preview (up to 15 MB)
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif")
+        && size_bytes <= 15 * 1024 * 1024
+    {
+        if let Ok(raw) = std::fs::read(p) {
+            if let Ok(img) = image::load_from_memory(&raw) {
+                let (w, h) = img.dimensions();
+                let thumb = if w > 520 || h > 520 {
+                    img.resize(520, 520, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                let mut buf = Vec::new();
+                if thumb
+                    .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+                    .is_ok()
+                {
+                    let data_url = format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(buf)
+                    );
+                    return Ok(FilePreview {
+                        path: path.to_string(),
+                        name,
+                        is_dir: false,
+                        size_bytes,
+                        modified_at,
+                        kind: "image".to_string(),
+                        language: Some(ext.to_uppercase()),
+                        text_content: None,
+                        line_count: None,
+                        truncated: false,
+                        image_data_url: Some(data_url),
+                        image_width: Some(w),
+                        image_height: Some(h),
+                        dir_entries: Vec::new(),
+                        dir_total_count: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // Text / code preview (bounded to 32 KB & 120 lines)
+    const MAX_READ: u64 = 32 * 1024;
+    const MAX_LINES: usize = 120;
+    let file = std::fs::File::open(p)?;
+    let mut raw = Vec::new();
+    file.take(MAX_READ).read_to_end(&mut raw)?;
+
+    let known_lang = detect_preview_language(&ext);
+    let check_len = raw.len().min(4096);
+    let has_nul = raw[..check_len].contains(&0);
+
+    if !has_nul {
+        let decoded = match std::str::from_utf8(&raw) {
+            Ok(s) => Some(s.to_string()),
+            Err(e) if e.error_len().is_none() => {
+                // Cut cleanly inside a multi-byte UTF-8 char at MAX_READ boundary
+                std::str::from_utf8(&raw[..e.valid_up_to()])
+                    .ok()
+                    .map(|s| s.to_string())
+            }
+            Err(_) if known_lang.is_some() => Some(String::from_utf8_lossy(&raw).into_owned()),
+            Err(_) => None,
+        };
+
+        if let Some(full_text) = decoded {
+            let all_lines: Vec<&str> = full_text.lines().collect();
+            let hit_line_cap = all_lines.len() > MAX_LINES;
+            let hit_byte_cap = size_bytes > raw.len() as u64;
+            let preview_lines = if hit_line_cap {
+                &all_lines[..MAX_LINES]
+            } else {
+                &all_lines[..]
+            };
+            let line_count = preview_lines.len();
+            let text_content = preview_lines.join("\n");
+            return Ok(FilePreview {
+                path: path.to_string(),
+                name,
+                is_dir: false,
+                size_bytes,
+                modified_at,
+                kind: "text".to_string(),
+                language: known_lang
+                    .map(|s| s.to_string())
+                    .or_else(|| if ext.is_empty() { Some("Text".to_string()) } else { Some(ext.to_uppercase()) }),
+                text_content: Some(text_content),
+                line_count: Some(line_count),
+                truncated: hit_line_cap || hit_byte_cap,
+                image_data_url: None,
+                image_width: None,
+                image_height: None,
+                dir_entries: Vec::new(),
+                dir_total_count: None,
+            });
+        }
+    }
+
+    Ok(FilePreview {
+        path: path.to_string(),
+        name,
+        is_dir: false,
+        size_bytes,
+        modified_at,
+        kind: "binary".to_string(),
+        language: if ext.is_empty() {
+            None
+        } else {
+            Some(ext.to_uppercase())
+        },
+        text_content: None,
+        line_count: None,
+        truncated: false,
+        image_data_url: None,
+        image_width: None,
+        image_height: None,
+        dir_entries: Vec::new(),
+        dir_total_count: None,
+    })
+}
+
 // ---- Multi-source Windows App Indexer + Native Icon Extractor ----
 
 fn make_app_entry(name: String, path: String, category: &str, aliases: &str) -> AppEntry {
@@ -868,7 +1213,16 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
 
     #[cfg(target_os = "macos")]
     {
-        for dir in [PathBuf::from("/Applications"), PathBuf::from("/System/Applications")] {
+        let mut roots = vec![
+            PathBuf::from("/System/Applications"),
+            PathBuf::from("/System/Applications/Utilities"),
+            PathBuf::from("/Applications"),
+            PathBuf::from("/Applications/Utilities"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        for dir in roots {
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for entry in rd.flatten() {
                     let path = entry.path();
@@ -1186,6 +1540,21 @@ pub fn extract_file_icon_data_url(_path: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub fn mac_open(options: &[&str], target: &str) -> Result<(), LauncherError> {
+    let result = Command::new("/usr/bin/open")
+        .args(options)
+        .arg("--")
+        .arg(target)
+        .output()?;
+    if !result.status.success() {
+        return Err(LauncherError::Process(format!(
+            "无法打开 {target} ({}) {}", result.status, String::from_utf8_lossy(&result.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 pub fn launch_path(target: &str) -> Result<(), LauncherError> {
     #[cfg(windows)]
     {
@@ -1195,7 +1564,7 @@ pub fn launch_path(target: &str) -> Result<(), LauncherError> {
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(target).spawn()?;
+        mac_open(&[], target)?;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1218,11 +1587,13 @@ pub fn launch_as_admin(target: &str) -> Result<(), LauncherError> {
             ])
             .spawn()?;
     }
+    #[cfg(windows)]
+    return Ok(());
     #[cfg(not(windows))]
     {
-        launch_path(target)?;
+        let _ = target;
+        return Err(LauncherError::Process("以管理员身份启动仅支持 Windows".into()));
     }
-    Ok(())
 }
 
 pub fn open_path_in_terminal(target: &str) -> Result<(), LauncherError> {
@@ -1453,7 +1824,11 @@ impl FileIndex {
         };
         let lower_name = name.to_lowercase();
         let is_dir = path.is_dir();
-        if is_dir && is_skipped_dir_name(&lower_name) {
+        #[cfg(target_os = "macos")]
+            if is_dir && (name.starts_with('.') || name == "Library" || lower_name.ends_with(".app")) {
+                continue;
+            }
+            if is_dir && is_skipped_dir_name(&lower_name) {
             return;
         }
         if !is_dir
@@ -1583,8 +1958,8 @@ impl FileIndex {
         }
 
         // Direct path navigation (e.g., "D:\", "D:\JavaProject\", "C:\Users\")
-        if looks_like_windows_path(q) {
-            return browse_directory_path(q, limit);
+        if let Some(path) = direct_path(q, cfg!(windows), std::env::var_os("HOME").as_deref().map(Path::new)) {
+            return browse_directory_path(&path, limit);
         }
 
         let tokens: Vec<String> = q
@@ -1685,6 +2060,19 @@ impl FileIndex {
     }
 }
 
+fn direct_path(q: &str, windows: bool, home: Option<&Path>) -> Option<String> {
+    if !windows {
+        if q == "~" || q.starts_with("~/") {
+            let base = home?.to_str()?.trim_end_matches('/');
+            return Some(format!("{base}/{}", q.strip_prefix("~/").unwrap_or("")));
+        }
+        return q.starts_with('/').then(|| q.to_owned());
+    }
+    looks_like_windows_path(q).then(|| {
+        if q.len() == 2 { format!("{q}\\") } else { q.replace('/', "\\") }
+    })
+}
+
 fn looks_like_windows_path(q: &str) -> bool {
     let bytes = q.as_bytes();
     bytes.len() >= 2
@@ -1694,15 +2082,9 @@ fn looks_like_windows_path(q: &str) -> bool {
 }
 
 fn browse_directory_path(raw: &str, limit: usize) -> Vec<FileEntry> {
-    let normalized = raw.replace('/', "\\");
-    let p = Path::new(&normalized);
-    let (dir, prefix) = if p.is_dir() && (normalized.ends_with('\\') || normalized.len() == 2) {
-        let dir_path = if normalized.len() == 2 {
-            PathBuf::from(format!("{normalized}\\"))
-        } else {
-            p.to_path_buf()
-        };
-        (dir_path, String::new())
+    let p = Path::new(raw);
+    let (dir, prefix) = if raw.ends_with(std::path::MAIN_SEPARATOR) && p.is_dir() {
+        (p.to_path_buf(), String::new())
     } else if let Some(parent) = p.parent() {
         let file_part = p
             .file_name()
@@ -1724,20 +2106,31 @@ fn browse_directory_path(raw: &str, limit: usize) -> Vec<FileEntry> {
             continue;
         };
         let lower = name.to_lowercase();
-        if !prefix.is_empty() && !lower.contains(&prefix) {
-            continue;
-        }
         let is_dir = ep.is_dir();
-        let matched_indices = if !prefix.is_empty() {
-            if let Some(bp) = lower.find(&prefix) {
-                let cp = lower[..bp].chars().count();
-                (cp..cp + prefix.chars().count()).collect()
-            } else {
-                Vec::new()
-            }
+        let (mut score, matched_indices) = if prefix.is_empty() {
+            (if is_dir { 1000 } else { 900 }, Vec::new())
+        } else if lower.starts_with(&prefix) {
+            (
+                if is_dir { 1200 } else { 1100 },
+                (0..prefix.chars().count()).collect(),
+            )
+        } else if let Some(bp) = lower.find(&prefix) {
+            let cp = lower[..bp].chars().count();
+            (
+                if is_dir { 1000 } else { 900 },
+                (cp..cp + prefix.chars().count()).collect(),
+            )
         } else {
-            Vec::new()
+            let (py_full, py_init) = compute_pinyin(&name);
+            if let Some(m) = listary_match(&prefix, &name, &py_full, &py_init, "") {
+                (m.score + if is_dir { 50 } else { 0 }, m.matched_indices)
+            } else {
+                continue;
+            }
         };
+        if is_dir && prefix.is_empty() {
+            score += 50;
+        }
         out.push(FileEntry {
             name,
             path: ep.to_string_lossy().to_string(),
@@ -1745,14 +2138,15 @@ fn browse_directory_path(raw: &str, limit: usize) -> Vec<FileEntry> {
             is_dir,
             pinyin_full: String::new(),
             pinyin_initials: String::new(),
-            score: if is_dir { 1000 } else { 900 },
+            score,
             matched_indices,
         });
     }
 
     out.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.is_dir.cmp(&a.is_dir))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     out.truncate(limit);
@@ -1776,7 +2170,7 @@ fn enumerate_fixed_drives() -> Vec<PathBuf> {
         if let Ok(home) = std::env::var("HOME") {
             vec![PathBuf::from(home)]
         } else {
-            vec![PathBuf::from("/")]
+            Vec::new()
         }
     }
 }
@@ -1985,7 +2379,9 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
                     .creation_flags(0x08000000)
                     .spawn()?;
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            mac_open(&["-a", "Visual Studio Code"], path)?;
+            #[cfg(not(any(windows, target_os = "macos")))]
             Command::new("code").arg(path).spawn()?;
         }
         "cursor" => {
@@ -1997,7 +2393,9 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
                     .creation_flags(0x08000000)
                     .spawn()?;
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            mac_open(&["-a", "Cursor"], path)?;
+            #[cfg(not(any(windows, target_os = "macos")))]
             Command::new("cursor").arg(path).spawn()?;
         }
         "terminal" => {
@@ -2017,7 +2415,7 @@ pub fn open_project_with(path: &str, tool: &str) -> Result<(), LauncherError> {
                 }
             }
             #[cfg(target_os = "macos")]
-            Command::new("open").args(["-a", "Terminal", path]).spawn()?;
+            mac_open(&["-a", "Terminal"], path)?;
             #[cfg(all(unix, not(target_os = "macos")))]
             Command::new("x-terminal-emulator").current_dir(path).spawn()?;
         }
@@ -2280,6 +2678,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn direct_navigation_preserves_platform_separators_and_home() {
+        let home = Some(Path::new("/Users/test user"));
+        assert_eq!(direct_path("~/代码/", false, home).as_deref(), Some("/Users/test user/代码/"));
+        assert_eq!(direct_path("~", false, home).as_deref(), Some("/Users/test user/"));
+        assert_eq!(direct_path("/tmp/", false, None).as_deref(), Some("/tmp/"));
+        assert_eq!(direct_path("~/", false, None), None);
+        assert_eq!(direct_path("D:", true, None).as_deref(), Some("D:\\"));
+        assert_eq!(direct_path("D:/dev", true, None).as_deref(), Some("D:\\dev"));
+        assert_eq!(direct_path("word", false, home), None);
+    }
+
+    #[test]
     fn evaluates_math_expressions() {
         assert_eq!(eval_math_expression("(128 * 4) + 2^10"), Some(1536.0));
         assert_eq!(eval_math_expression("sqrt(144) + 3"), Some(15.0));
@@ -2364,6 +2774,9 @@ mod tests {
         assert_eq!(idx.len(), 0);
 
         // Script command execution
+        #[cfg(not(windows))]
+        let run = run_script_command("sh", "printf flint-ok", None).expect("run sh");
+        #[cfg(windows)]
         let run = run_script_command("powershell", "Write-Output 'flint-ok'", None).expect("run ps");
         assert_eq!(run.exit_code, 0);
         assert_eq!(run.stdout, "flint-ok");
@@ -2430,7 +2843,12 @@ mod tests {
         assert!(evaluate_smart_converters("0000123456").is_empty());
 
         let cmds = search_system_commands("suoping");
-        assert!(cmds.iter().any(|c| c.id == "lock"));
+        assert_eq!(cmds.iter().any(|c| c.id == "lock"), cfg!(windows));
+        #[cfg(not(windows))]
+        {
+            assert!(execute_system_command("lock").is_err());
+            assert_eq!(sources::parse_file_uri_to_path("file:///Users/Test%20User/dev").as_deref(), Some("/Users/Test User/dev"));
+        }
 
         // 7. File URI parser for VS Code / Cursor
         #[cfg(windows)]
@@ -2438,5 +2856,52 @@ mod tests {
             let p = sources::parse_file_uri_to_path("file:///d%3A/JavaProject/flint").unwrap();
             assert_eq!(p, r"D:\JavaProject\flint");
         }
+    }
+
+    #[test]
+    fn lists_processes_and_previews_files_safely() {
+        // Process listing returns live system processes sorted by memory descending
+        let procs = list_processes(None, 15);
+        assert!(!procs.is_empty());
+        assert!(procs.windows(2).all(|w| w[0].memory_mb >= w[1].memory_mb));
+        let self_pid = std::process::id();
+        assert!(procs.iter().all(|p| p.pid != self_pid && p.pid != 0));
+
+        // File & directory preview (text, truncation, binary, dir)
+        let dir = std::env::temp_dir().join(format!("flint_preview_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        let rs_file = dir.join("main.rs");
+        let lines = (1..=150)
+            .map(|i| format!("let x_{i} = \"你好世界\";"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&rs_file, &lines).unwrap();
+
+        let p_text = preview_file(&rs_file.to_string_lossy()).unwrap();
+        assert_eq!(p_text.kind, "text");
+        assert_eq!(p_text.language.as_deref(), Some("Rust"));
+        assert_eq!(p_text.line_count, Some(120));
+        assert!(p_text.truncated);
+        assert!(p_text.text_content.as_deref().unwrap().contains("你好世界"));
+
+        let bin_file = dir.join("blob.bin");
+        std::fs::write(&bin_file, b"\x00\x01\x02\xffbinary").unwrap();
+        let p_bin = preview_file(&bin_file.to_string_lossy()).unwrap();
+        assert_eq!(p_bin.kind, "binary");
+        assert!(p_bin.text_content.is_none());
+
+        let p_dir = preview_file(&dir.to_string_lossy()).unwrap();
+        assert_eq!(p_dir.kind, "dir");
+        assert_eq!(p_dir.dir_total_count, Some(3));
+        assert_eq!(p_dir.dir_entries[0], "sub/");
+
+        // Browse directory with prefix & pinyin matching
+        let dir_q = format!("{}{}", dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        let browsed = browse_directory_path(&dir_q, 20);
+        assert_eq!(browsed.len(), 3);
+        assert!(browsed[0].is_dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

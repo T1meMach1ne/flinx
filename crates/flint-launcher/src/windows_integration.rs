@@ -30,6 +30,7 @@ pub struct SystemCommandEntry {
 }
 
 pub fn builtin_system_commands() -> Vec<SystemCommandEntry> {
+    if !cfg!(windows) { return Vec::new(); }
     vec![
         SystemCommandEntry {
             id: "lock".to_string(),
@@ -208,6 +209,9 @@ fn strip_ascii_prefix<'a>(s: &'a str, ascii_prefix: &str) -> Option<&'a str> {
 }
 
 pub fn execute_system_command(cmd_id: &str) -> Result<String, LauncherError> {
+    if !cfg!(windows) {
+        return Err(LauncherError::Process("此系统命令仅支持 Windows".into()));
+    }
     match cmd_id {
         "lock" => {
             #[cfg(windows)]
@@ -578,7 +582,7 @@ pub fn activate_window(hwnd_raw: isize) -> Result<(), LauncherError> {
 
 #[cfg(not(windows))]
 pub fn activate_window(_hwnd_raw: isize) -> Result<(), LauncherError> {
-    Ok(())
+    Err(LauncherError::Process("窗口切换仅支持 Windows".into()))
 }
 
 #[cfg(windows)]
@@ -657,7 +661,7 @@ pub fn perform_window_action(hwnd_raw: isize, action: &str) -> Result<String, La
 
 #[cfg(not(windows))]
 pub fn perform_window_action(_hwnd_raw: isize, _action: &str) -> Result<String, LauncherError> {
-    Ok("仅 Windows 支持窗口管理".to_string())
+    Err(LauncherError::Process("窗口管理仅支持 Windows".into()))
 }
 
 // ---- Listary-Style File Dialog Quick Switch (Ctrl+G) ----

@@ -1,3 +1,4 @@
+import { isMac, launcherKey, clipboardKey, stackKey } from "../platform";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "motion/react";
@@ -71,10 +72,10 @@ function AppleSwitch({
 }
 
 const DEFAULT_SHORTCUTS: ShortcutConfig = {
-  launcher: "Alt+Space",
-  clipboard: "Alt+V",
+  launcher: launcherKey,
+  clipboard: clipboardKey,
   quick_switch: "Ctrl+G",
-  paste_stack: "Alt+Shift+V",
+  paste_stack: stackKey,
 };
 
 export default function SettingsView({
@@ -107,7 +108,7 @@ export default function SettingsView({
     if (e.ctrlKey) mods.push("Ctrl");
     if (e.altKey) mods.push("Alt");
     if (e.shiftKey) mods.push("Shift");
-    if (e.metaKey) mods.push("Super");
+    if (e.metaKey) mods.push(isMac ? "Command" : "Super");
     if (mods.length === 0) return null;
 
     const ignored = ["Control", "Alt", "Shift", "Meta"];
@@ -115,6 +116,7 @@ export default function SettingsView({
 
     let keyPart = e.key;
     if (e.code === "Space" || e.key === " ") keyPart = "Space";
+    else if (isMac && /^Key[A-Z]$/.test(e.code)) keyPart = e.code.slice(3);
     else if (e.key.length === 1) keyPart = e.key.toUpperCase();
     return [...mods, keyPart].join("+");
   };
@@ -471,12 +473,16 @@ export default function SettingsView({
             {renderShortcut("launcher", "启动器快捷键")}
             {renderShortcut("clipboard", "剪贴板快捷键")}
             <div className="flex min-h-12 items-center justify-between text-zinc-200">
+              {isMac ? (
+                <span className="text-xs text-zinc-400">macOS 暂不支持全局文本展开、窗口管理与文件对话框跳转。自动粘贴需要辅助功能权限。</span>
+              ) : <>
               <span>全局文本展开</span>
               <AppleSwitch
                 label="全局文本展开"
                 checked={settings.text_expander_enabled ?? true}
                 onChange={(v) => setSettings({ ...settings, text_expander_enabled: v })}
               />
+              </>}
             </div>
           </div>
           <button
@@ -528,6 +534,7 @@ export default function SettingsView({
                     className="w-28 accent-amber-500"
                   />
                 </div>
+                {!isMac && <>
                 <label className="flex items-center justify-between text-zinc-300">
                   <span>文本展开前缀</span>
                   <input
@@ -540,6 +547,7 @@ export default function SettingsView({
                   />
                 </label>
                 {renderShortcut("quick_switch", "文件对话框路径跳转")}
+                </>}
                 {renderShortcut("paste_stack", "顺序粘贴")}
               </div>
             </section>
@@ -563,7 +571,7 @@ export default function SettingsView({
                 />
               </div>
               <label className="block space-y-1">
-                <div className="font-medium text-zinc-200">剪贴板与文本展开排除进程（逗号分隔）</div>
+                <div className="font-medium text-zinc-200">{isMac ? "剪贴板排除应用（Bundle ID，逗号分隔）" : "剪贴板与文本展开排除进程（逗号分隔）"}</div>
                 <textarea
                   rows={2}
                   value={ignoredInput}
@@ -701,7 +709,7 @@ export default function SettingsView({
                   rows={2}
                   value={rootsInput}
                   onChange={(e) => setRootsInput(e.target.value)}
-                  placeholder="D:\JavaProject"
+                  placeholder={isMac ? "/Users/me/Projects" : "D:\\JavaProject"}
                   className="w-full rounded-xl border border-white/10 bg-black/40 p-2 font-mono text-xs text-zinc-200 focus:border-amber-500/50 focus:outline-none"
                 />
               </label>

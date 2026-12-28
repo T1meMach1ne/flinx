@@ -9,6 +9,7 @@ name = "flint_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -32,6 +33,9 @@ image.workspace = true
 flint-db = { path = "../crates/flint-db" }
 flint-clipboard = { path = "../crates/flint-clipboard" }
 flint-launcher = { path = "../crates/flint-launcher" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

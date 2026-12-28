@@ -1,13 +1,17 @@
 mod crypto_sync;
 mod image_cache;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(not(target_os = "macos"))]
+use flint_clipboard::{get_foreground_app_name, simulate_paste};
 use image_cache::{inspect_image, ImageCache, ImageMetadata};
 
 use base64::Engine;
 use chrono::Utc;
 use crypto_sync::{decode_sync_payload, encode_sync_payload};
 use flint_clipboard::{
-    classify_text, detect_available_transforms, get_foreground_app_name, make_preview,
-    read_system_clipboard, redact_with_custom_rules, sha256_hex, simulate_paste,
+    classify_text, detect_available_transforms, make_preview,
+    read_system_clipboard, redact_with_custom_rules, sha256_hex,
     start_text_expander, transform_text, write_image_file_to_clipboard, write_text_to_clipboard,
     CapturedClipboard, CustomRedactRule, ExpanderConfig, ExpanderEntry, RedactResult,
     TransformAction, TransformOption,
@@ -21,15 +25,15 @@ use flint_launcher::{
     execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, is_file_dialog_hwnd,
     jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, listary_match, local_ip_address,
-    match_web_search_keyword, open_ide_project, open_path_in_terminal, open_project_with,
-    parse_timer_query, perform_window_action, run_script_command, scan_browser_bookmarks,
-    scan_git_projects, scan_ide_recent_projects, scan_installed_apps, script_expects_args,
-    script_presets, search_bookmarks, search_ide_projects, search_open_windows,
-    search_system_commands, show_windows_notification, substitute_script_args, AppEntry,
-    BookmarkEntry, FileEntry, FileIndex, GitProject, IdeProject, ParsedTimerSpec, PortInfo,
-    QuickUtilityResult, ScriptPreset, ScriptRunResult, SystemCommandEntry, WebSearchEngine,
-    WebSearchMatch, WindowEntry,
+    list_listening_ports, list_open_explorer_folders, list_processes, listary_match,
+    local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
+    open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
+    scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
+    script_expects_args, script_presets, search_bookmarks, search_ide_projects,
+    search_open_windows, search_system_commands, show_windows_notification, substitute_script_args,
+    AppEntry, BookmarkEntry, FileEntry, FileIndex, FilePreview, GitProject, IdeProject,
+    ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptPreset, ScriptRunResult,
+    SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -51,7 +55,7 @@ fn default_quick_switch_shortcut() -> String {
 }
 
 fn default_paste_stack_shortcut() -> String {
-    "Alt+Shift+V".to_string()
+    if cfg!(target_os = "macos") { "Command+Shift+B" } else { "Alt+Shift+V" }.into()
 }
 
 fn default_true() -> bool {
@@ -79,8 +83,8 @@ pub struct ShortcutConfig {
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
-            launcher: "Alt+Space".to_string(),
-            clipboard: "Alt+V".to_string(),
+            launcher: if cfg!(target_os = "macos") { "Command+Shift+Space" } else { "Alt+Space" }.into(),
+            clipboard: if cfg!(target_os = "macos") { "Command+Shift+V" } else { "Alt+V" }.into(),
             quick_switch: default_quick_switch_shortcut(),
             paste_stack: default_paste_stack_shortcut(),
         }
@@ -135,6 +139,16 @@ fn default_theme() -> String {
 impl Default for FlintSettings {
     fn default() -> Self {
         let mut default_roots = Vec::new();
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            for sub in ["Projects", "Developer"] {
+                let path = Path::new(&home).join(sub);
+                if path.is_dir() {
+                    default_roots.push(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         for candidate in [r"D:\JavaProject", r"C:\Projects", r"D:\Projects"] {
             if Path::new(candidate).is_dir() {
                 default_roots.push(candidate.to_string());
@@ -142,14 +156,17 @@ impl Default for FlintSettings {
         }
         Self {
             max_history: 500,
-            ignored_apps: vec![
+            ignored_apps: if cfg!(target_os = "macos") {
+                ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
+                 "org.keepassxc.keepassxc", "dev.flint.desktop"].map(String::from).to_vec()
+            } else { vec![
                 "1password.exe".to_string(),
                 "bitwarden.exe".to_string(),
                 "keepass.exe".to_string(),
                 "keepassxc.exe".to_string(),
                 "lastpass.exe".to_string(),
                 "flint.exe".to_string(),
-            ],
+            ] },
             workspace_roots: default_roots,
             custom_redact_rules: Vec::new(),
             autostart: false,
@@ -266,10 +283,11 @@ struct ScoredScript {
     rendered_preview: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 struct LauncherSearchResult {
     utilities: Vec<QuickUtilityResult>,
     ports: Vec<PortInfo>,
+    processes: Vec<ProcessEntry>,
     snippets: Vec<ScoredSnippet>,
     scripts: Vec<ScoredScript>,
     apps: Vec<AppEntry>,
@@ -437,6 +455,27 @@ fn schedule_debounced_auto_sync(app: &AppHandle) {
     });
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn bundle_parent(dir: &Path) -> &Path {
+    if dir.ends_with("Contents/MacOS") {
+        if let Some(bundle) = dir.parent().and_then(Path::parent) {
+            if bundle.extension().is_some_and(|ext| ext == "app") {
+                return bundle.parent().unwrap_or(dir);
+            }
+        }
+    }
+    dir
+}
+
+#[test]
+fn mac_bundle_portable_location_and_shortcuts() {
+    assert_eq!(bundle_parent(Path::new("/USB/Flint.app/Contents/MacOS")), Path::new("/USB"));
+    assert_eq!(bundle_parent(Path::new("/dev/debug")), Path::new("/dev/debug"));
+    for key in ["Command+Shift+Space", "Command+Shift+V", "Command+Shift+B"] {
+        assert!(key.parse::<Shortcut>().is_ok(), "{key}");
+    }
+}
+
 fn resolve_data_dir(app: &tauri::App) -> Result<(PathBuf, bool), Box<dyn std::error::Error>> {
     let has_portable_flag = std::env::args().any(|a| a == "--portable");
     let exe_dir = std::env::current_exe()
@@ -444,6 +483,8 @@ fn resolve_data_dir(app: &tauri::App) -> Result<(PathBuf, bool), Box<dyn std::er
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
 
     if let Some(dir) = exe_dir {
+        #[cfg(target_os = "macos")]
+        let dir = bundle_parent(&dir);
         if has_portable_flag || dir.join("portable").exists() || dir.join("flint.portable").exists()
         {
             let data_dir = dir.join("flint-data");
@@ -552,6 +593,8 @@ fn capture_active_file_dialog_if_any(app: &AppHandle) {
 }
 
 fn show_main_window(app: &AppHandle, mode: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    macos::remember_target();
     capture_active_file_dialog_if_any(app);
     if let Some(window) = app.get_webview_window("main") {
         position_window_on_active_monitor(&window);
@@ -587,9 +630,23 @@ fn spawn_clipboard_watcher(
 ) {
     std::thread::spawn(move || {
         let mut last_hash = String::new();
+        #[cfg(target_os = "macos")]
+        let mut previous_change = macos::change();
         loop {
             std::thread::sleep(Duration::from_millis(350));
 
+            #[cfg(target_os = "macos")]
+            let source_app = {
+                let change = macos::change();
+                if change == previous_change { continue; }
+                previous_change = change;
+                let Some(source) = macos::source() else { continue };
+                let Ok(cfg) = settings.lock() else { continue };
+                if cfg.ignored_apps.iter().any(|id| id.eq_ignore_ascii_case(&source)) {
+                    continue;
+                }
+                Some(source)
+            };
             let Ok(Some(captured)) = read_system_clipboard() else {
                 continue;
             };
@@ -627,6 +684,11 @@ fn spawn_clipboard_watcher(
                 }
             }
 
+            #[cfg(target_os = "macos")]
+            if macos::change() != previous_change || macos::source() != source_app {
+                continue;
+            }
+            #[cfg(not(target_os = "macos"))]
             let source_app = get_foreground_app_name();
             let (max_history, ignored) = if let Ok(cfg) = settings.lock() {
                 (cfg.max_history, cfg.ignored_apps.clone())
@@ -832,10 +894,10 @@ fn save_settings(
         next.text_expander_prefix = next.text_expander_prefix.trim().to_string();
     }
 
-    if next.autostart {
-        let _ = app.autolaunch().enable();
-    } else {
-        let _ = app.autolaunch().disable();
+    let autostart = app.autolaunch();
+    if next.autostart != autostart.is_enabled().map_err(|e| e.to_string())? {
+        if next.autostart { autostart.enable() } else { autostart.disable() }
+            .map_err(|e| format!("无法修改开机启动设置: {e}"))?;
     }
 
     {
@@ -1307,23 +1369,23 @@ fn clear_paste_stack(
     Ok(snap)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn schedule_paste(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = simulate_paste();
+    });
+}
+
 fn pop_and_paste_stack_internal(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let (next_opt, snap) = {
-        let mut ps = state.paste_stack.lock().map_err(|e| e.to_string())?;
-        let next = ps.items.pop_front();
-        let snap = PasteStackSnapshot {
-            recording: ps.recording,
-            items: ps.items.iter().cloned().collect(),
-        };
-        (next, snap)
-    };
-    let _ = app.emit("flint://paste-stack-updated", &snap);
-
-    let Some(item) = next_opt else {
-        return Err("粘贴栈为空".to_string());
-    };
-
+    #[cfg(target_os = "macos")]
+    let target = macos::target()?;
+    let mut ps = state.paste_stack.lock().map_err(|e| e.to_string())?;
+    let item = ps.items.front().ok_or("粘贴栈为空")?;
     if item.kind == "image" {
         if let Ok(bytes) = std::fs::read(&item.content) {
             let h = sha256_hex(&bytes);
@@ -1340,15 +1402,17 @@ fn pop_and_paste_stack_internal(app: &AppHandle) -> Result<String, String> {
         write_text_to_clipboard(&item.content).map_err(|e| e.to_string())?;
     }
 
-    if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
-        }
-    }
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(80));
-        let _ = simulate_paste();
-    });
+    #[cfg(target_os = "macos")]
+    macos::paste(app, target)?;
+    #[cfg(not(target_os = "macos"))]
+    schedule_paste(app);
+    ps.items.pop_front();
+    let snap = PasteStackSnapshot {
+        recording: ps.recording,
+        items: ps.items.iter().cloned().collect(),
+    };
+    drop(ps);
+    let _ = app.emit("flint://paste-stack-updated", &snap);
     Ok(format!("已出栈粘贴（剩余 {} 条）", snap.items.len()))
 }
 
@@ -1365,6 +1429,8 @@ fn paste_clipboard_item(
     redact: bool,
     auto_paste: bool,
 ) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let target = auto_paste.then(macos::target).transpose()?;
     let item = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let item = db.get_clipboard_item(id)
@@ -1403,13 +1469,10 @@ fn paste_clipboard_item(
     }
 
     if auto_paste {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(80));
-            let _ = simulate_paste();
-        });
+        #[cfg(target_os = "macos")]
+        if let Some(pid) = target { macos::paste(&app, pid)?; }
+        #[cfg(not(target_os = "macos"))]
+        schedule_paste(&app);
     }
 
     Ok(if redact {
@@ -1427,6 +1490,8 @@ fn copy_text(
     redact: bool,
     auto_paste: Option<bool>,
 ) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let target = auto_paste.unwrap_or(false).then(macos::target).transpose()?;
     let final_text = if redact {
         let custom = state
             .settings
@@ -1445,13 +1510,10 @@ fn copy_text(
     write_text_to_clipboard(&final_text).map_err(|e| e.to_string())?;
 
     if auto_paste.unwrap_or(false) {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(80));
-            let _ = simulate_paste();
-        });
+        #[cfg(target_os = "macos")]
+        if let Some(pid) = target { macos::paste(&app, pid)?; }
+        #[cfg(not(target_os = "macos"))]
+        schedule_paste(&app);
     }
     Ok(final_text)
 }
@@ -1561,6 +1623,12 @@ fn start_timer_internal(app: &AppHandle, seconds: u64, label: String) -> ActiveT
             *g = None;
         }
         let _ = app_clone.emit("flint://timer-updated", &Option::<ActiveTimerState>::None);
+        #[cfg(target_os = "macos")]
+        {
+            show_main_window(&app_clone, None);
+            let _ = app_clone.emit("flint://notice", format!("「{label}」时间到！"));
+        }
+        #[cfg(not(target_os = "macos"))]
         show_windows_notification("Flint 倒计时结束", &format!("「{label}」时间到！"));
     });
 
@@ -1691,8 +1759,32 @@ fn launcher_query(
         .map(is_file_dialog_hwnd)
         .unwrap_or(false);
 
-    // 1. Dedicated Window Switcher mode: `w` / `w <query>` / `win <query>`
-    if lower == "w" || lower == "win" || lower.starts_with("w ") || lower.starts_with("win ") {
+    // 1. Dedicated Process Manager mode: `ps`, `ps <query>`, `proc <query>`, `kill <query>`
+    if lower == "ps"
+        || lower == "proc"
+        || lower == "kill"
+        || lower.starts_with("ps ")
+        || lower.starts_with("proc ")
+        || lower.starts_with("kill ")
+    {
+        let pq = lower
+            .strip_prefix("proc")
+            .or_else(|| lower.strip_prefix("kill"))
+            .or_else(|| lower.strip_prefix("ps"))
+            .unwrap_or("")
+            .trim();
+        let processes = list_processes(if pq.is_empty() { None } else { Some(pq) }, 35);
+        return Ok(LauncherSearchResult {
+            processes,
+            indexed_files,
+            indexing_files,
+            active_file_dialog,
+            ..Default::default()
+        });
+    }
+
+    // 2. Dedicated Window Switcher mode: `w` / `w <query>` / `win <query>`
+    if cfg!(windows) && (lower == "w" || lower == "win" || lower.starts_with("w ") || lower.starts_with("win ")) {
         let wq = lower
             .strip_prefix("win")
             .or_else(|| lower.strip_prefix('w'))
@@ -1700,26 +1792,15 @@ fn launcher_query(
             .trim();
         let windows = search_open_windows(wq, 20);
         return Ok(LauncherSearchResult {
-            utilities: Vec::new(),
-            ports: Vec::new(),
-            snippets: Vec::new(),
-            scripts: Vec::new(),
-            apps: Vec::new(),
-            projects: Vec::new(),
-            ide_projects: Vec::new(),
-            bookmarks: Vec::new(),
             windows,
-            system_commands: Vec::new(),
-            timer_spec: None,
-            files: Vec::new(),
-            web_match: None,
             indexed_files,
             indexing_files,
             active_file_dialog,
+            ..Default::default()
         });
     }
 
-    // 2. Dedicated Browser Bookmarks mode: `bm` / `bm <query>`
+    // 3. Dedicated Browser Bookmarks mode: `bm` / `bm <query>`
     if lower == "bm" || lower.starts_with("bm ") {
         let bq = q.get(2..).unwrap_or("").trim();
         let bookmarks = state
@@ -1728,26 +1809,15 @@ fn launcher_query(
             .map(|c| search_bookmarks(&c, bq, 25))
             .unwrap_or_default();
         return Ok(LauncherSearchResult {
-            utilities: Vec::new(),
-            ports: Vec::new(),
-            snippets: Vec::new(),
-            scripts: Vec::new(),
-            apps: Vec::new(),
-            projects: Vec::new(),
-            ide_projects: Vec::new(),
             bookmarks,
-            windows: Vec::new(),
-            system_commands: Vec::new(),
-            timer_spec: None,
-            files: Vec::new(),
-            web_match: None,
             indexed_files,
             indexing_files,
             active_file_dialog,
+            ..Default::default()
         });
     }
 
-    // 3. Dedicated IDE Recent Projects mode: `p` / `p <query>` / `ide <query>`
+    // 4. Dedicated IDE Recent Projects mode: `p` / `p <query>` / `ide <query>`
     if lower == "p" || lower == "ide" || lower.starts_with("p ") || lower.starts_with("ide ") {
         let pq = lower
             .strip_prefix("ide")
@@ -1760,31 +1830,22 @@ fn launcher_query(
             .map(|c| search_ide_projects(&c, pq, 25))
             .unwrap_or_default();
         return Ok(LauncherSearchResult {
-            utilities: Vec::new(),
-            ports: Vec::new(),
-            snippets: Vec::new(),
-            scripts: Vec::new(),
-            apps: Vec::new(),
-            projects: Vec::new(),
             ide_projects,
-            bookmarks: Vec::new(),
-            windows: Vec::new(),
-            system_commands: Vec::new(),
-            timer_spec: None,
-            files: Vec::new(),
-            web_match: None,
             indexed_files,
             indexing_files,
             active_file_dialog,
+            ..Default::default()
         });
     }
 
-    // 4. Dedicated local file search mode: `f <query>`, `file <query>`, or direct path `D:\...`
+    // 5. Dedicated local file search mode: `f <query>`, `file <query>`, or direct path `D:\...`
     let file_only_query = lower
         .strip_prefix("f ")
         .or_else(|| lower.strip_prefix("file "))
         .map(|s| s.trim().to_string());
-    let is_path_query = {
+    let is_path_query = if cfg!(target_os = "macos") {
+        q.starts_with('/') || q.starts_with("~/") || q == "~"
+    } else {
         let b = q.as_bytes();
         b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
     };
@@ -1806,44 +1867,22 @@ fn launcher_query(
             files.sort_by(|a, b| b.score.cmp(&a.score));
         }
         return Ok(LauncherSearchResult {
-            utilities: Vec::new(),
-            ports: Vec::new(),
-            snippets: Vec::new(),
-            scripts: Vec::new(),
-            apps: Vec::new(),
-            projects: Vec::new(),
-            ide_projects: Vec::new(),
-            bookmarks: Vec::new(),
-            windows: Vec::new(),
-            system_commands: Vec::new(),
-            timer_spec: None,
             files,
-            web_match: None,
             indexed_files,
             indexing_files,
             active_file_dialog,
+            ..Default::default()
         });
     }
 
     if is_path_query {
-        let files = state.file_index.search(q, 30);
+        let files = state.file_index.search(q, 80);
         return Ok(LauncherSearchResult {
-            utilities: Vec::new(),
-            ports: Vec::new(),
-            snippets: Vec::new(),
-            scripts: Vec::new(),
-            apps: Vec::new(),
-            projects: Vec::new(),
-            ide_projects: Vec::new(),
-            bookmarks: Vec::new(),
-            windows: Vec::new(),
-            system_commands: Vec::new(),
-            timer_spec: None,
             files,
-            web_match: None,
             indexed_files,
             indexing_files,
             active_file_dialog,
+            ..Default::default()
         });
     }
 
@@ -2127,6 +2166,7 @@ fn launcher_query(
     Ok(LauncherSearchResult {
         utilities,
         ports,
+        processes: Vec::new(),
         snippets,
         scripts,
         apps,
@@ -2142,6 +2182,11 @@ fn launcher_query(
         indexing_files,
         active_file_dialog,
     })
+}
+
+#[tauri::command]
+fn preview_local_file(path: String) -> Result<FilePreview, String> {
+    preview_file(&path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2365,6 +2410,8 @@ fn paste_snippet(
     id: i64,
     auto_paste: bool,
 ) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let target = auto_paste.then(macos::target).transpose()?;
     let snippet = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let all = db.list_snippets(None).map_err(|e| e.to_string())?;
@@ -2389,13 +2436,10 @@ fn paste_snippet(
     write_text_to_clipboard(&expanded).map_err(|e| e.to_string())?;
 
     if auto_paste {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(80));
-            let _ = simulate_paste();
-        });
+        #[cfg(target_os = "macos")]
+        if let Some(pid) = target { macos::paste(&app, pid)?; }
+        #[cfg(not(target_os = "macos"))]
+        schedule_paste(&app);
     }
     Ok(expanded)
 }
@@ -2419,7 +2463,9 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    flint_launcher::mac_open(&["-R"], &path).map_err(|e| e.to_string())?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         if let Some(parent) = Path::new(&path).parent() {
             let _ = launch_path(&parent.to_string_lossy());
@@ -2431,9 +2477,9 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
 // ---- Tray & Global Shortcuts ----
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open_launcher = MenuItem::with_id(app, "open_launcher", "打开主面板 (Alt+Space)", true, None::<&str>)?;
-    let open_clipboard = MenuItem::with_id(app, "open_clipboard", "剪贴板历史 (Alt+V)", true, None::<&str>)?;
-    let open_settings = MenuItem::with_id(app, "open_settings", "设置 (Ctrl+,)", true, None::<&str>)?;
+    let open_launcher = MenuItem::with_id(app, "open_launcher", "打开主面板", true, None::<&str>)?;
+    let open_clipboard = MenuItem::with_id(app, "open_clipboard", "剪贴板历史", true, None::<&str>)?;
+    let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Flint", true, None::<&str>)?;
 
@@ -2444,8 +2490,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("flint-tray")
         .menu(&menu)
-        .tooltip("Flint v0.3.0 — Alt+Space 唤出")
-        .show_menu_on_left_click(false)
+        .tooltip("Flint")
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_launcher" => show_main_window(app, Some("launcher")),
             "open_clipboard" => show_main_window(app, Some("clipboard")),
@@ -2454,6 +2500,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            if cfg!(target_os = "macos") { return; }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -2480,6 +2527,7 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
     let entries = [
         ("启动器", cfg.launcher.trim(), "launcher"),
         ("剪贴板", cfg.clipboard.trim(), "clipboard"),
+        #[cfg(windows)]
         ("对话框跳转", cfg.quick_switch.trim(), "quick_switch"),
         ("顺序粘贴栈", cfg.paste_stack.trim(), "paste_stack"),
     ];
@@ -2498,7 +2546,10 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
                             "clipboard" => show_main_window(app, Some("clipboard")),
                             "quick_switch" => handle_quick_switch_hotkey(app),
                             "paste_stack" => {
-                                let _ = pop_and_paste_stack_internal(app);
+                                if let Err(message) = pop_and_paste_stack_internal(app) {
+                                show_main_window(app, Some("clipboard"));
+                                let _ = app.emit("flint://notice", message);
+                            }
                             }
                             _ => {}
                         }
@@ -2610,6 +2661,16 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 style_native_window_frame(&window);
+                #[cfg(target_os = "macos")]
+                {
+                    let panel = window.clone();
+                    window.on_window_event(move |event| {
+                        if let WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            let _ = panel.hide();
+                        }
+                    });
+                }
                 if std::env::args().any(|a| a == "--silent") {
                     let _ = window.hide();
                 } else {
@@ -2687,6 +2748,7 @@ pub fn run() {
             delete_script,
             execute_script,
             inspect_clipboard_image,
+            preview_local_file,
             reveal_in_explorer
         ])
         .run(tauri::generate_context!())
