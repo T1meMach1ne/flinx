@@ -1,4 +1,4 @@
-use crate::{compute_pinyin, listary_match, LauncherError};
+use crate::{compute_pinyin, smart_match, LauncherError};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -468,7 +468,7 @@ pub fn search_bookmarks(bookmarks: &[BookmarkEntry], query: &str, limit: usize) 
     let mut scored: Vec<BookmarkEntry> = bookmarks
         .iter()
         .filter_map(|b| {
-            let m = listary_match(q, &b.title, &b.pinyin_full, &b.pinyin_initials, &b.folder)
+            let m = smart_match(q, &b.title, &b.pinyin_full, &b.pinyin_initials, &b.folder)
                 .or_else(|| {
                     if b.url.to_lowercase().contains(&lower) {
                         Some(crate::MatchResult {
@@ -498,7 +498,7 @@ pub fn search_ide_projects(projects: &[IdeProject], query: &str, limit: usize) -
     let mut scored: Vec<IdeProject> = projects
         .iter()
         .filter_map(|p| {
-            let m = listary_match(q, &p.name, &p.pinyin_full, &p.pinyin_initials, &p.ide_label)?;
+            let m = smart_match(q, &p.name, &p.pinyin_full, &p.pinyin_initials, &p.ide_label)?;
             let mut item = p.clone();
             item.score = m.score;
             item.matched_indices = m.matched_indices;

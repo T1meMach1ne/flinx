@@ -741,7 +741,7 @@ impl FlintDb {
         Ok(map)
     }
 
-    // ---- Frecency & Query Learning (Listary-style adaptive ranking) ----
+    // ---- Frecency & Query Learning (adaptive ranking) ----
 
     pub fn record_launch(&self, target_key: &str, query: Option<&str>) -> Result<(), DbError> {
         let now = Utc::now().timestamp_millis();

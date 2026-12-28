@@ -47,4 +47,4 @@ All notable changes to **Flint** are documented in this file.
 ## [0.1.0] - 2026-12-27
 
 ### Added
-- Initial Rust + Tauri v2 + React 19 release combining Listary-style Launcher (Pinyin + native Windows icons + multi-drive local file search + right-click/`Ctrl+K` action menu), Smart Clipboard with SQLite FTS5 & AI Redaction, and pure-Rust Media Processing + Windows WinRT Offline OCR.
+- Initial Rust + Tauri v2 + React 19 release combining an instant Launcher (Pinyin + native Windows icons + multi-drive local file search + right-click/`Ctrl+K` action menu), Smart Clipboard with SQLite FTS5 & AI Redaction, and pure-Rust Media Processing + Windows WinRT Offline OCR.

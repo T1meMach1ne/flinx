@@ -327,10 +327,10 @@ pub fn compute_pinyin(text: &str) -> (String, String) {
     (full, initials)
 }
 
-/// Listary-style matcher supporting exact, prefix, Chinese Pinyin initials (`wx` -> `微信`),
+/// Smart fuzzy matcher supporting exact, prefix, Chinese Pinyin initials (`wx` -> `微信`),
 /// full Pinyin (`weixin` -> `微信`), English word initials (`vsc` -> `Visual Studio Code`),
 /// aliases (`calc` -> `计算器`), substring, and ordered fuzzy subsequence with highlight indices.
-pub fn listary_match(
+pub fn smart_match(
     query: &str,
     name: &str,
     pinyin_full: &str,
@@ -538,7 +538,7 @@ fn map_pinyin_full_indices(name_chars: &[char], query: &str) -> Vec<usize> {
 
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     let (py_full, py_init) = compute_pinyin(candidate);
-    listary_match(query, candidate, &py_full, &py_init, "").map(|m| m.score)
+    smart_match(query, candidate, &py_full, &py_init, "").map(|m| m.score)
 }
 
 pub fn generate_uuid_v4() -> QuickUtilityResult {
@@ -865,7 +865,7 @@ pub fn list_processes(filter: Option<&str>, limit: usize) -> Vec<ProcessEntry> {
             let (py_full, py_init) = compute_pinyin(&name);
             if pid_str == q_lower {
                 (1200, Vec::new())
-            } else if let Some(m) = listary_match(q, &name, &py_full, &py_init, "") {
+            } else if let Some(m) = smart_match(q, &name, &py_full, &py_init, "") {
                 (m.score, m.matched_indices)
             } else if pid_str.contains(&q_lower) {
                 (700, Vec::new())
@@ -1168,7 +1168,7 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
 
     #[cfg(windows)]
     {
-        // 1. Built-in Windows system utilities (instant Pinyin + English search like Listary)
+        // 1. Built-in Windows system utilities (instant Pinyin + English search)
         let system_tools = [
             ("计算器", "calc.exe", "calc calculator jsq jisuanqi"),
             ("记事本", "notepad.exe", "notepad jsb jishiben"),
@@ -1626,7 +1626,7 @@ pub fn open_path_in_terminal(target: &str) -> Result<(), LauncherError> {
     open_project_with(&dir.to_string_lossy(), "terminal")
 }
 
-// ---- Listary-Style Multi-Drive Local File & Folder Indexer ----
+// ---- Multi-Drive Local File & Folder Indexer ----
 
 #[derive(Debug, Clone)]
 pub struct IndexedFile {
@@ -1973,7 +1973,7 @@ impl FileIndex {
         });
     }
 
-    /// Search local files & folders with Listary-style multi-token, Pinyin initials, and direct path browsing.
+    /// Search local files & folders with multi-token, Pinyin initials, and direct path browsing.
     pub fn search(&self, query: &str, limit: usize) -> Vec<FileEntry> {
         let q = query.trim();
         if q.is_empty() {
@@ -2145,7 +2145,7 @@ fn browse_directory_path(raw: &str, limit: usize) -> Vec<FileEntry> {
             )
         } else {
             let (py_full, py_init) = compute_pinyin(&name);
-            if let Some(m) = listary_match(&prefix, &name, &py_full, &py_init, "") {
+            if let Some(m) = smart_match(&prefix, &name, &py_full, &py_init, "") {
                 (m.score + if is_dir { 50 } else { 0 }, m.matched_indices)
             } else {
                 continue;
@@ -2740,17 +2740,17 @@ mod tests {
     }
 
     #[test]
-    fn listary_pinyin_and_fuzzy_ranking() {
+    fn smart_pinyin_and_fuzzy_ranking() {
         let (py_wx, init_wx) = compute_pinyin("微信");
-        let m_wx = listary_match("wx", "微信", &py_wx, &init_wx, "wechat").unwrap();
+        let m_wx = smart_match("wx", "微信", &py_wx, &init_wx, "wechat").unwrap();
         assert!(m_wx.score >= 1000);
         assert_eq!(m_wx.matched_indices, vec![0, 1]);
 
-        let m_weixin = listary_match("weixin", "微信", &py_wx, &init_wx, "wechat").unwrap();
+        let m_weixin = smart_match("weixin", "微信", &py_wx, &init_wx, "wechat").unwrap();
         assert!(m_weixin.score >= 950);
 
         let (py_jsq, init_jsq) = compute_pinyin("计算器");
-        let m_jsq = listary_match("jsq", "计算器", &py_jsq, &init_jsq, "calc").unwrap();
+        let m_jsq = smart_match("jsq", "计算器", &py_jsq, &init_jsq, "calc").unwrap();
         assert!(m_jsq.score >= 1000);
 
         let exact = fuzzy_score("flint", "Flint").unwrap();

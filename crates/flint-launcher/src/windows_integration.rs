@@ -1,4 +1,4 @@
-use crate::{compute_pinyin, listary_match, LauncherError};
+use crate::{compute_pinyin, smart_match, LauncherError};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
@@ -124,7 +124,7 @@ pub fn search_system_commands(query: &str) -> Vec<SystemCommandEntry> {
         .into_iter()
         .filter_map(|mut cmd| {
             let (py_full, py_init) = compute_pinyin(&cmd.title);
-            let m = listary_match(q, &cmd.title, &py_full, &py_init, &cmd.keywords)?;
+            let m = smart_match(q, &cmd.title, &py_full, &py_init, &cmd.keywords)?;
             cmd.score = m.score;
             cmd.matched_indices = m.matched_indices;
             Some(cmd)
@@ -551,7 +551,7 @@ pub fn search_open_windows(query: &str, limit: usize) -> Vec<WindowEntry> {
         .filter_map(|mut w| {
             let (py_full, py_init) = compute_pinyin(&w.title);
             let proc_alias = w.process_name.strip_suffix(".exe").unwrap_or(&w.process_name);
-            let m = listary_match(q, &w.title, &py_full, &py_init, proc_alias)?;
+            let m = smart_match(q, &w.title, &py_full, &py_init, proc_alias)?;
             w.score = m.score;
             w.matched_indices = m.matched_indices;
             Some(w)
@@ -664,7 +664,7 @@ pub fn perform_window_action(_hwnd_raw: isize, _action: &str) -> Result<String, 
     Err(LauncherError::Process("窗口管理仅支持 Windows".into()))
 }
 
-// ---- Listary-Style File Dialog Quick Switch (Ctrl+G) ----
+// ---- File Dialog Quick Switch (Ctrl+G) ----
 
 #[cfg(windows)]
 pub fn get_foreground_hwnd_and_class() -> Option<(isize, String)> {
@@ -752,7 +752,7 @@ pub fn list_open_explorer_folders() -> Vec<String> {
     Vec::new()
 }
 
-/// Inject a directory path directly into a Windows Open/Save file dialog (`#32770`) like Listary Ctrl+G.
+/// Inject a directory path directly into a Windows Open/Save file dialog (`#32770`).
 #[cfg(windows)]
 pub fn jump_file_dialog_to_path(dialog_hwnd_raw: isize, raw_path: &str) -> Result<String, LauncherError> {
     use windows::core::BOOL;

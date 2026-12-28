@@ -916,7 +916,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     ]
   );
 
-  // Build Listary-style Right-Click / Ctrl+K Context Actions for any item
+  // Build Right-Click / Ctrl+K Context Actions for any item
   const allActionsForItem = useCallback(
     (item: UnifiedItem): ContextAction[] => {
       switch (item.kind) {

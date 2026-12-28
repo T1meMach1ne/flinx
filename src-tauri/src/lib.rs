@@ -25,7 +25,7 @@ use flint_launcher::{
     execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, is_file_dialog_hwnd,
     jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, list_processes, listary_match,
+    list_listening_ports, list_open_explorer_folders, list_processes, smart_match,
     local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
     open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
     scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
@@ -1949,7 +1949,7 @@ fn launcher_query(
                 }
                 let (py_full, py_init) = compute_pinyin(&sc.title);
                 let kw = sc.keyword.as_deref().unwrap_or("");
-                let m = listary_match(q, &sc.title, &py_full, &py_init, kw)?;
+                let m = smart_match(q, &sc.title, &py_full, &py_init, kw)?;
                 let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
                 let preview = if script_expects_args(&sc.script) {
                     Some(format!(
@@ -1990,7 +1990,7 @@ fn launcher_query(
             .filter_map(|s| {
                 let (py_full, py_init) = compute_pinyin(&s.title);
                 let kw = s.keyword.as_deref().unwrap_or("");
-                let m = listary_match(q, &s.title, &py_full, &py_init, kw).or_else(|| {
+                let m = smart_match(q, &s.title, &py_full, &py_init, kw).or_else(|| {
                     if s.body.to_lowercase().contains(&lower) {
                         Some(flint_launcher::MatchResult {
                             score: 260,
@@ -2054,7 +2054,7 @@ fn launcher_query(
                 let mut scored: Vec<AppEntry> = cache
                     .iter()
                     .filter_map(|a| {
-                        let m = listary_match(
+                        let m = smart_match(
                             q,
                             &a.name,
                             &a.pinyin_full,
@@ -2093,7 +2093,7 @@ fn launcher_query(
                 let mut scored: Vec<GitProject> = cache
                     .iter()
                     .filter_map(|p| {
-                        let m = listary_match(q, &p.name, &p.pinyin_full, &p.pinyin_initials, "")?;
+                        let m = smart_match(q, &p.name, &p.pinyin_full, &p.pinyin_initials, "")?;
                         let frec = boosts.get(&format!("proj:{}", p.path)).copied().unwrap_or(0);
                         let mut item = p.clone();
                         item.score = m.score + frec;
