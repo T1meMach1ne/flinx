@@ -112,10 +112,11 @@ jobs:
           mapfile -t files < <(find release-artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) | sort)
           printf 'Uploading %s\n' "${files[@]}"
           test "${#files[@]}" -ge 3
-          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
-            gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
+          if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" "${files[@]}" --repo "${{ github.repository }}" --clobber
           else
             gh release create "${{ github.ref_name }}" "${files[@]}" \
+              --repo "${{ github.repository }}" \
               --title "Flint ${{ github.ref_name }}" \
               --generate-notes
           fi
