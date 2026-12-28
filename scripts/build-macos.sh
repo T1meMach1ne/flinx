@@ -20,7 +20,7 @@ bundle="$CARGO_TARGET_DIR/$target/release/bundle"
 app="$bundle/macos/Flint.app"
 exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
 [[ -x "$exe" && "$exe" -nt "$marker" ]] || { echo "Missing or stale executable" >&2; exit 1; }
-xcrun lipo -verify_arch "$arch" "$exe"
+xcrun lipo "$exe" -verify_arch "$arch"
 dmg=""
 for image in "$bundle"/dmg/*.dmg; do
   if [[ -f "$image" && "$image" -nt "$marker" ]]; then

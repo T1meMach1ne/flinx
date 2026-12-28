@@ -30,11 +30,13 @@ use flint_launcher::{
     open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
     scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
     script_expects_args, script_presets, search_bookmarks, search_ide_projects,
-    search_open_windows, search_system_commands, show_windows_notification, substitute_script_args,
+    search_open_windows, search_system_commands, substitute_script_args,
     AppEntry, BookmarkEntry, FileEntry, FileIndex, FilePreview, GitProject, IdeProject,
     ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptPreset, ScriptRunResult,
     SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
+#[cfg(not(target_os = "macos"))]
+use flint_launcher::show_windows_notification;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

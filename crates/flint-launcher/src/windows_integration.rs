@@ -1,6 +1,8 @@
 use crate::{compute_pinyin, smart_match, LauncherError};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::path::Path;
+#[cfg(windows)]
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

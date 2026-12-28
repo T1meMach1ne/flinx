@@ -1,9 +1,11 @@
+#[cfg(windows)]
 use crate::{
     get_foreground_app_name, read_system_clipboard, sha256_hex, simulate_paste,
     write_text_to_clipboard, CapturedClipboard,
 };
 use chrono::Local;
 use std::sync::{Arc, Mutex, RwLock};
+#[cfg(windows)]
 use std::time::Duration;
 use uuid::Uuid;
 

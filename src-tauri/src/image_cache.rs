@@ -137,6 +137,7 @@ impl ImageCache {
     }
 
     fn guard_root(&self) -> io::Result<Vec<File>> {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut guards = Vec::new();
         for dir in self.root.ancestors().collect::<Vec<_>>().into_iter().rev() {
             if !dir.is_absolute() {
