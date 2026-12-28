@@ -5,9 +5,21 @@ on:
     branches: [main, master]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "macOS build architecture"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - arm64
+          - x86_64
 
 jobs:
   check:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,20 +38,72 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
-    permissions:
-      contents: write
+  build-macos:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-14
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: windows-latest
-            args: ""
-          - platform: macos-latest
-            args: ""
-    runs-on: ${{ matrix.platform }}
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - name: Skip unselected architecture
+        if: github.event_name == 'workflow_dispatch' && inputs.arch != 'both' && inputs.arch != matrix.arch
+        run: echo "Skipping ${{ matrix.arch }} (requested ${{ inputs.arch }})"
+
+      - uses: actions/checkout@v4
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+
+      - uses: pnpm/action-setup@v4
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Install frontend dependencies
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        run: pnpm install --frozen-lockfile
+
+      - name: Run macOS Rust library tests
+        if: matrix.arch == 'arm64' && (github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == 'arm64')
+        run: cargo test --locked --workspace --lib -- --skip math_edge_cases_and_live_system_scanners --skip lists_processes_and_previews_files_safely
+
+      - name: Build macOS app & DMG (${{ matrix.arch }})
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        run: bash scripts/build-macos.sh ${{ matrix.arch }}
+
+      - name: Upload macOS DMG artifact (${{ matrix.arch }})
+        if: github.event_name != 'workflow_dispatch' || inputs.arch == 'both' || inputs.arch == matrix.arch
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flint-macos-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, build-macos]
+    permissions:
+      contents: write
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -51,6 +115,11 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Flint-macos-*
+          path: macos-artifacts
+          merge-multiple: true
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -60,4 +129,7 @@ jobs:
           releaseBody: "Flint desktop productivity utility release."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+      - name: Upload macOS DMGs to draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" macos-artifacts/*.dmg --clobber
