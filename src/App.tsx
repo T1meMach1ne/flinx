@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ClipboardList,
   Flame,
-  Image as ImageIcon,
   Layers,
+  Copy,
+  Square,
   Search,
   Settings,
   Terminal,
@@ -15,23 +17,32 @@ import {
 } from "lucide-react";
 import ClipboardView from "./components/ClipboardView";
 import LauncherView from "./components/LauncherView";
-import MediaView from "./components/MediaView";
 import SettingsView from "./components/SettingsView";
 import type {
   ActiveTimerState,
   AppStatus,
   FlintMode,
-  ScreenshotOcrResponse,
 } from "./types/flint";
 
 const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
   { id: "launcher", label: "启动器", shortcut: "Alt+Space", icon: Terminal },
   { id: "clipboard", label: "剪贴板", shortcut: "Alt+V", icon: ClipboardList },
-  { id: "media", label: "媒体盒", shortcut: "Alt+D", icon: ImageIcon },
   { id: "settings", label: "设置", shortcut: "Ctrl+,", icon: Settings },
 ];
 
 const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
+
+const panel = isTauri() ? getCurrentWindow() : null;
+const RESIZE_AREAS = {
+  North: "inset-x-4 top-0 h-2.5 cursor-ns-resize",
+  South: "inset-x-4 bottom-0 h-2.5 cursor-ns-resize",
+  East: "inset-y-4 right-0 w-2.5 cursor-ew-resize",
+  West: "inset-y-4 left-0 w-2.5 cursor-ew-resize",
+  NorthEast: "right-0 top-0 size-4 cursor-nesw-resize",
+  NorthWest: "left-0 top-0 size-4 cursor-nwse-resize",
+  SouthEast: "right-0 bottom-0 size-4 cursor-nwse-resize",
+  SouthWest: "left-0 bottom-0 size-4 cursor-nesw-resize",
+};
 
 function formatCountdown(endsAtMs: number, nowMs: number): string {
   const remSec = Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000));
@@ -42,11 +53,11 @@ function formatCountdown(endsAtMs: number, nowMs: number): string {
 
 export default function App() {
   const [mode, setMode] = useState<FlintMode>("launcher");
+  const [maximized, setMaximized] = useState(false);
+  const [previewOpacity, setPreviewOpacity] = useState<number>();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [pendingMediaPath, setPendingMediaPath] = useState<string | null>(null);
-  const [incomingOcr, setIncomingOcr] = useState<ScreenshotOcrResponse | null>(null);
   const [activeTimer, setActiveTimer] = useState<ActiveTimerState | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
@@ -68,6 +79,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!panel) return;
+    const update = () => panel.isMaximized().then(setMaximized).catch(() => {});
+    void update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+
+  useEffect(() => {
     if (!activeTimer) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -83,7 +102,6 @@ export default function App() {
           if (
             next === "launcher" ||
             next === "clipboard" ||
-            next === "media" ||
             next === "settings"
           ) {
             setMode(next);
@@ -119,14 +137,6 @@ export default function App() {
         })
       : Promise.resolve(() => {});
 
-    const unlistenOcr = inTauri
-      ? listen<ScreenshotOcrResponse>("flint://ocr-result", (event) => {
-          setIncomingOcr(event.payload);
-          setMode("media");
-          notify(`截屏 OCR 完成（识别出 ${event.payload.ocr.line_count} 行文字）`);
-        })
-      : Promise.resolve(() => {});
-
     const handleContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
@@ -147,16 +157,18 @@ export default function App() {
         } else {
           invoke("hide_window").catch(() => {});
         }
-      } else if (e.key === "Tab" && !(document.activeElement?.tagName === "TEXTAREA")) {
+      } else if (e.key === "Tab") {
+        if (mode === "settings" || (e.target !== inputRef.current &&
+          e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) return;
         e.preventDefault();
         setMode((prev) => {
           const idx = MODES.findIndex((m) => m.id === prev);
-          return MODES[(idx + 1) % MODES.length].id;
+          return MODES[(idx + (e.shiftKey ? -1 : 1) + MODES.length) % MODES.length].id;
         });
       } else if (e.ctrlKey && e.key === ",") {
         e.preventDefault();
         setMode("settings");
-      } else if (e.ctrlKey && ["1", "2", "3", "4"].includes(e.key)) {
+      } else if (e.ctrlKey && ["1", "2", "3"].includes(e.key)) {
         e.preventDefault();
         setMode(MODES[Number(e.key) - 1].id);
       }
@@ -172,14 +184,8 @@ export default function App() {
       unlistenClip.then((fn) => fn());
       unlistenStack.then((fn) => fn());
       unlistenTimer.then((fn) => fn());
-      unlistenOcr.then((fn) => fn());
     };
-  }, [refreshStatus, query, mode, notify]);
-
-  const handleSendImageToMedia = (path: string) => {
-    setPendingMediaPath(path);
-    setMode("media");
-  };
+  }, [refreshStatus, query, mode]);
 
   const resolvedLight =
     status?.theme === "light" ||
@@ -192,17 +198,16 @@ export default function App() {
   }, [resolvedLight]);
 
   useEffect(() => {
-    const pct = Math.max(70, Math.min(100, status?.panel_opacity ?? 95));
+    const pct = Math.max(70, Math.min(100, previewOpacity ?? status?.panel_opacity ?? 95));
     const base = pct / 100;
     const deep = Math.min(0.99, base + 0.03);
     document.documentElement.style.setProperty("--flint-opacity", base.toFixed(2));
     document.documentElement.style.setProperty("--flint-opacity-deep", deep.toFixed(2));
-  }, [status?.panel_opacity]);
+  }, [previewOpacity, status?.panel_opacity]);
 
   const modesWithShortcuts = MODES.map((m) => {
     if (m.id === "launcher") return { ...m, shortcut: status?.shortcuts?.launcher ?? m.shortcut };
     if (m.id === "clipboard") return { ...m, shortcut: status?.shortcuts?.clipboard ?? m.shortcut };
-    if (m.id === "media") return { ...m, shortcut: status?.shortcuts?.media ?? m.shortcut };
     return m;
   });
 
@@ -210,8 +215,20 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="h-screen w-screen p-2.5 select-none">
-        <div className="flint-shell relative flex h-full w-full flex-col overflow-hidden rounded-[20px]">
+      <div className={`h-screen w-screen select-none ${maximized ? "" : "p-2.5"}`}>
+        {panel && !maximized && (Object.keys(RESIZE_AREAS) as (keyof typeof RESIZE_AREAS)[]).map((direction) => (
+          <div
+            key={direction}
+            aria-hidden="true"
+            className={`fixed z-50 bg-black/[0.004] ${RESIZE_AREAS[direction]}`}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              panel.startResizeDragging(direction).catch(() => notify("无法调整窗口大小"));
+            }}
+          />
+        ))}
+        <div className={`flint-shell relative flex h-full w-full flex-col overflow-hidden ${maximized ? "" : "rounded-[20px]"}`}>
           {/* Anodized micro-grain & luminous top edge specular catch-light */}
           <div className="flint-grain pointer-events-none absolute inset-0 z-0" />
           <div className="pointer-events-none absolute inset-x-10 top-0 z-20 h-px bg-gradient-to-r from-transparent via-amber-400/55 to-transparent" />
@@ -219,9 +236,9 @@ export default function App() {
           {/* Hero Command Bar (Drag Region) */}
           <div
             data-tauri-drag-region
-            className="relative z-10 flex items-center gap-3.5 px-5 pb-3 pt-4"
+            className="relative z-10 flex shrink-0 items-center gap-3 px-5 pb-3 pt-4 [&_[data-tauri-drag-region]>*]:pointer-events-none"
           >
-            <div className="flint-pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_4px_18px_-3px_rgba(245,158,11,0.65),inset_0_1px_0_rgba(255,255,255,0.5)]">
+            <div data-tauri-drag-region className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_4px_18px_-3px_rgba(245,158,11,0.65),inset_0_1px_0_rgba(255,255,255,0.5)]">
               <Flame className="h-[18px] w-[18px] stroke-[2.4]" />
             </div>
 
@@ -235,21 +252,16 @@ export default function App() {
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
                     mode === "launcher"
-                      ? "搜应用 / 文件 / IDE项目(p) / 书签(bm) / 窗口(w) / cron / timer / JWT / :3000"
+                      ? "搜索应用、文件、项目、书签或窗口"
                       : "检索剪贴板历史（中英文、代码、标签、来源应用）..."
                   }
-                  className="w-full bg-transparent text-[15px] font-normal tracking-[-0.015em] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-[18px] font-normal text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
                 />
               </div>
             ) : (
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="text-[15px] font-semibold tracking-[-0.015em] text-zinc-100">
-                  {mode === "media" ? "媒体与离线 OCR 工作台" : "Flint 偏好设置"}
-                </span>
-                <span className="text-[11px] text-zinc-500">
-                  {mode === "media"
-                    ? "纯 Rust 批量压缩 · WebP 转码 · 去 EXIF · 全局 Alt+O 一键截屏 OCR"
-                    : "全局快捷键 · 全局文本展开 · 透明度 · E2EE 端到端加密 WebDAV 同步"}
+              <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col">
+                <span className="text-[18px] font-semibold text-zinc-100">
+                  Flint 偏好设置
                 </span>
               </div>
             )}
@@ -265,21 +277,32 @@ export default function App() {
                     setQuery("");
                     inputRef.current?.focus();
                   }}
-                  className="flint-pressable shrink-0 whitespace-nowrap rounded-lg bg-white/8 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/14"
+                  className="flint-pressable shrink-0 whitespace-nowrap rounded-lg bg-white/8 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/14"
                 >
                   清空
                 </motion.button>
               )}
             </AnimatePresence>
 
-            <kbd className="flint-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-400">
+            {isSearchMode && <kbd data-tauri-drag-region className="flint-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-xs font-medium text-zinc-400">
               Tab
-            </kbd>
+            </kbd>}
+            {panel && (
+              <button
+                type="button"
+                title={maximized ? "还原" : "最大化"}
+                aria-label={maximized ? "还原" : "最大化"}
+                onClick={() => panel.toggleMaximize().catch(() => notify("无法切换窗口大小"))}
+                className="flint-pressable grid size-9 shrink-0 place-items-center rounded-lg text-zinc-300 hover:bg-white/10"
+              >
+                {maximized ? <Copy size={16} /> : <Square size={16} />}
+              </button>
+            )}
           </div>
 
           {/* Sleek Apple Segmented Navigation Rail + Dynamic Status / Timer / Toast Pill */}
           <div className="relative z-10 flex items-center justify-between gap-3 border-b border-white/[0.075] px-5 pb-2.5">
-            <div className="flint-segmented inline-flex items-center gap-0.5 rounded-[11px] p-[3px]">
+            <div className="flint-segmented inline-flex shrink-0 items-center gap-0.5 rounded-[11px] p-[3px]">
               {modesWithShortcuts.map((m) => {
                 const Icon = m.icon;
                 const active = mode === m.id;
@@ -292,7 +315,9 @@ export default function App() {
                         setTimeout(() => inputRef.current?.focus(), 10);
                       }
                     }}
-                    className={`flint-pressable relative flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] font-medium ${
+                    title={m.shortcut}
+                    aria-pressed={active}
+                    className={`flint-pressable relative flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium ${
                       active ? "text-amber-300" : "text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
@@ -305,7 +330,7 @@ export default function App() {
                     )}
                     <Icon className="relative z-10 h-3.5 w-3.5" />
                     <span className="relative z-10">{m.label}</span>
-                    <span className="relative z-10 hidden font-mono text-[10px] opacity-55 sm:inline">
+                    <span className="relative z-10 hidden max-w-24 truncate font-mono text-xs opacity-75 min-[940px]:inline">
                       {m.shortcut}
                     </span>
                   </button>
@@ -313,9 +338,9 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex min-w-0 items-center justify-end gap-2">
+            <div className="flex min-w-0 items-center justify-end gap-2 whitespace-nowrap">
               {activeTimer && (
-                <div className="flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 tabular-nums">
+                <div className="flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-200 tabular-nums">
                   <Timer className="h-3 w-3 text-emerald-300" />
                   <span className="max-w-[90px] truncate">{activeTimer.label}</span>
                   <span className="font-mono">{formatCountdown(activeTimer.ends_at_ms, nowMs)}</span>
@@ -336,7 +361,7 @@ export default function App() {
                 <button
                   onClick={() => setMode("clipboard")}
                   title="顺序粘贴栈中有待粘贴记录"
-                  className="flint-pressable flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 tabular-nums"
+                  className="flint-pressable flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-200 tabular-nums"
                 >
                   <Layers className="h-3 w-3" /> 栈 {status?.paste_stack_count}
                 </button>
@@ -350,21 +375,21 @@ export default function App() {
                     animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
                     exit={{ opacity: 0, scale: 0.95, filter: "blur(4px)" }}
                     transition={APPLE_SPRING}
-                    className="max-w-[260px] truncate rounded-full border border-amber-400/35 bg-amber-500/16 px-3 py-0.5 text-[11px] font-medium text-amber-200 shadow-sm"
+                    className="max-w-[260px] truncate rounded-full border border-amber-400/35 bg-amber-500/16 px-3 py-0.5 text-xs font-medium text-amber-200 shadow-sm"
                   >
                     {toast}
                   </motion.div>
-                ) : (
+                ) : mode === "settings" ? null : (
                   <motion.div
                     key="telemetry"
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.16 }}
-                    className="flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums"
+                    className="flex min-w-0 items-center gap-2 overflow-hidden text-xs text-zinc-400 tabular-nums"
                   >
-                    {status?.portable_mode && (
-                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.2 text-[10px] font-medium text-emerald-300">
+                    {status?.portable_mode && !activeTimer && (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.2 text-xs font-medium text-emerald-300">
                         Portable
                       </span>
                     )}
@@ -376,7 +401,7 @@ export default function App() {
                         ? `${(status?.indexed_files ?? 0).toLocaleString()}…`
                         : (status?.indexed_files ?? 0).toLocaleString()}
                     </span>
-                    {status?.memory_mb ? (
+                    {status?.memory_mb && !activeTimer && !status.paste_stack_count ? (
                       <>
                         <span className="opacity-35">·</span>
                         <span>{status.memory_mb} MB</span>
@@ -390,7 +415,15 @@ export default function App() {
 
           {/* Main Stage */}
           <div className="relative z-10 min-h-0 flex-1 overflow-hidden">
+            <SettingsView
+              active={mode === "settings"}
+              onPreviewOpacity={setPreviewOpacity}
+              status={status}
+              onNotify={notify}
+              onRefreshStatus={refreshStatus}
+            />
             <AnimatePresence mode="wait" initial={false}>
+              {mode !== "settings" && (
               <motion.div
                 key={mode}
                 initial={{ opacity: 0, y: 4 }}
@@ -414,49 +447,28 @@ export default function App() {
                     query={query}
                     initialPrivacyMask={status?.privacy_mask ?? false}
                     onNotify={notify}
-                    onSendImageToMedia={handleSendImageToMedia}
-                    onRefreshStatus={refreshStatus}
-                  />
-                )}
-                {mode === "media" && (
-                  <MediaView
-                    initialImagePath={pendingMediaPath}
-                    onClearInitialPath={() => setPendingMediaPath(null)}
-                    incomingOcr={incomingOcr}
-                    onClearIncomingOcr={() => setIncomingOcr(null)}
-                    onNotify={notify}
-                    nativeOcrSupported={status?.media.native_ocr_supported ?? true}
-                  />
-                )}
-                {mode === "settings" && (
-                  <SettingsView
-                    status={status}
-                    onNotify={notify}
                     onRefreshStatus={refreshStatus}
                   />
                 )}
               </motion.div>
+              )}
             </AnimatePresence>
           </div>
 
           {/* Single Unified Footer HUD */}
-          {mode !== "launcher" && (
-            <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-[11px] text-zinc-500">
+          {mode === "clipboard" && (
+            <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-500">
               <div className="flex items-center gap-2.5 tabular-nums">
                 <span className="font-medium text-zinc-400">
                   Flint v{status?.version ?? "0.3.0"}
                 </span>
                 <span className="opacity-35">·</span>
                 <span>
-                  {mode === "clipboard"
-                    ? "Enter 粘贴 · Shift+Enter 脱敏 · 粘贴栈支持顺序出栈 · 右键打标签/OCR"
-                    : mode === "media"
-                    ? "支持多图拖拽批量处理 · 全局 Alt+O 截屏离线 OCR"
-                    : "支持按键录制 · 端到端加密 WebDAV 同步 · 修改后点击右下角保存"}
+                  Enter 粘贴 · Shift+Enter 脱敏 · 粘贴栈支持顺序出栈 · 右键打标签
                 </span>
               </div>
               <div className="flex items-center gap-3 text-zinc-400/80">
-                <span>Ctrl+1..4 切换</span>
+                <span>Ctrl+1..3 切换</span>
                 <span>Esc 隐藏</span>
               </div>
             </div>

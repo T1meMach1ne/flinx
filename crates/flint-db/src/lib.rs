@@ -141,6 +141,19 @@ impl FlintDb {
             CREATE UNIQUE INDEX IF NOT EXISTS idx_clipboard_hash
                 ON clipboard_items(content_hash);
 
+            CREATE TABLE IF NOT EXISTS image_cleanup (
+                path TEXT PRIMARY KEY,
+                digest TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_clipboard_image_path
+                ON clipboard_items(content COLLATE NOCASE) WHERE kind IN ('image', 'file');
+            CREATE TRIGGER IF NOT EXISTS clipboard_image_deleted
+            AFTER DELETE ON clipboard_items WHEN OLD.kind = 'image'
+            BEGIN
+                INSERT OR IGNORE INTO image_cleanup(path, digest)
+                VALUES (OLD.content, OLD.content_hash);
+            END;
+
             CREATE INDEX IF NOT EXISTS idx_clipboard_pin_updated
                 ON clipboard_items(pinned DESC, updated_at DESC);
 
@@ -552,6 +565,38 @@ impl FlintDb {
             |r| r.get(0),
         )?;
         Ok(pinned == 1)
+    }
+
+    pub fn track_image(&self, path: &str, digest: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO image_cleanup(path, digest) VALUES (?1, ?2)",
+            params![path, digest],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_images(&self) -> Result<Vec<(String, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, digest FROM image_cleanup c WHERE NOT EXISTS (
+                SELECT 1 FROM clipboard_items i WHERE i.kind IN ('image', 'file')
+                AND i.content = c.path COLLATE NOCASE
+            )",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn forget_image(&self, path: &str) -> Result<(), DbError> {
+        self.conn.execute("DELETE FROM image_cleanup WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    pub fn image_references(&self) -> Result<Vec<String>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT content FROM clipboard_items WHERE kind IN ('image', 'file')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn delete_clipboard_item(&self, id: i64) -> Result<(), DbError> {

@@ -1,4 +1,4 @@
-export type FlintMode = "launcher" | "clipboard" | "media" | "settings";
+export type FlintMode = "launcher" | "clipboard" | "settings";
 
 export interface DbStats {
   clipboard_count: number;
@@ -6,16 +6,9 @@ export interface DbStats {
   db_path: string;
 }
 
-export interface MediaCapabilities {
-  pure_rust_image: boolean;
-  native_ocr_supported: boolean;
-}
-
 export interface ShortcutConfig {
   launcher: string;
   clipboard: string;
-  media: string;
-  screenshot_ocr: string;
   quick_switch: string;
   paste_stack: string;
 }
@@ -54,7 +47,6 @@ export interface PasteStackSnapshot {
 export interface AppStatus {
   version: string;
   db: DbStats;
-  media: MediaCapabilities;
   portable_mode: boolean;
   autostart_enabled: boolean;
   indexed_apps: number;
@@ -127,11 +119,6 @@ export interface FlintSettings {
 export interface SaveSettingsResponse {
   settings: FlintSettings;
   shortcut_conflicts: string[];
-}
-
-export interface ScreenshotOcrResponse {
-  image: ImageMetadata;
-  ocr: OcrResult;
 }
 
 export interface ClipboardItem {
@@ -330,13 +317,6 @@ export interface LauncherSearchResult {
   active_file_dialog?: boolean;
 }
 
-export type MediaAction =
-  | "compress"
-  | "convert_webp"
-  | "convert_png"
-  | "convert_jpeg"
-  | "strip_exif";
-
 export interface ImageMetadata {
   path: string;
   file_name: string;
@@ -345,28 +325,4 @@ export interface ImageMetadata {
   format: string;
   size_bytes: number;
   preview_data_url: string;
-}
-
-export interface MediaProcessRequest {
-  input_path: string;
-  action: MediaAction;
-  quality: number | null;
-  max_dimension: number | null;
-}
-
-export interface MediaProcessResult {
-  input_path: string;
-  output_path: string;
-  original_bytes: number;
-  output_bytes: number;
-  saved_percent: number;
-  width: number;
-  height: number;
-  format: string;
-}
-
-export interface OcrResult {
-  text: string;
-  line_count: number;
-  language: string;
 }

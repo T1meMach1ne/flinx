@@ -7,7 +7,6 @@ import {
   Check,
   Code2,
   Copy,
-  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -17,19 +16,16 @@ import {
   Pin,
   PinOff,
   Play,
-  ScanText,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import type {
   ClipboardItem,
   ImageMetadata,
-  OcrResult,
   PasteStackSnapshot,
   RedactResult,
   TransformAction,
@@ -40,7 +36,6 @@ interface ClipboardViewProps {
   query: string;
   initialPrivacyMask?: boolean;
   onNotify: (msg: string) => void;
-  onSendImageToMedia: (path: string) => void;
   onRefreshStatus?: () => void;
 }
 
@@ -79,7 +74,6 @@ export default function ClipboardView({
   query,
   initialPrivacyMask = false,
   onNotify,
-  onSendImageToMedia,
   onRefreshStatus,
 }: ClipboardViewProps) {
   const [items, setItems] = useState<ClipboardItem[]>([]);
@@ -94,8 +88,6 @@ export default function ClipboardView({
   const [transformedOutput, setTransformedOutput] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState<string | null>(null);
   const [imageMeta, setImageMeta] = useState<ImageMetadata | null>(null);
-  const [imageOcr, setImageOcr] = useState<OcrResult | null>(null);
-  const [ocrBusy, setOcrBusy] = useState(false);
   const [saveSnippetItem, setSaveSnippetItem] = useState<ClipboardItem | null>(null);
   const [snipTitle, setSnipTitle] = useState("");
   const [snipKeyword, setSnipKeyword] = useState("");
@@ -109,6 +101,12 @@ export default function ClipboardView({
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
+
+  useEffect(() => {
+    const closeMenu = () => setCtxMenu(null);
+    window.addEventListener("resize", closeMenu);
+    return () => window.removeEventListener("resize", closeMenu);
+  }, []);
 
   useEffect(() => {
     setPrivacyMask(initialPrivacyMask);
@@ -188,7 +186,6 @@ export default function ClipboardView({
     setEditingContent(null);
     setShowRedacted(privacyMask);
     setImageMeta(null);
-    setImageOcr(null);
 
     if (!selected) {
       setRedactPreview(null);
@@ -199,7 +196,7 @@ export default function ClipboardView({
     if (selected.kind === "image") {
       setRedactPreview(null);
       setTransforms([]);
-      invoke<ImageMetadata>("inspect_media_file", { path: selected.content })
+      invoke<ImageMetadata>("inspect_clipboard_image", { path: selected.content })
         .then(setImageMeta)
         .catch(() => setImageMeta(null));
       return;
@@ -219,13 +216,13 @@ export default function ClipboardView({
     const el = listRef.current;
     if (!el) return;
     const itemTop = selectedIdx * ROW_HEIGHT;
-    const itemBottom = itemTop + ROW_HEIGHT;
+    const itemBottom = itemTop + ROW_HEIGHT + 2 * parseFloat(getComputedStyle(el).paddingTop);
     if (itemTop < el.scrollTop) {
       el.scrollTop = itemTop;
     } else if (itemBottom > el.scrollTop + el.clientHeight) {
       el.scrollTop = itemBottom - el.clientHeight;
     }
-  }, [selectedIdx]);
+  }, [selectedIdx, viewportHeight]);
 
   const handlePaste = useCallback(
     async (item: ClipboardItem, redact: boolean, autoPaste: boolean) => {
@@ -300,33 +297,6 @@ export default function ClipboardView({
     loadTags();
     onRefreshStatus?.();
     onNotify("已删除记录");
-  };
-
-  const handleDirectImageOcr = async (item: ClipboardItem) => {
-    setOcrBusy(true);
-    try {
-      const res = await invoke<OcrResult>("ocr_media_file", { path: item.content });
-      setImageOcr(res);
-      onNotify(
-        res.text.trim() ? `原地 OCR 完成，识别出 ${res.line_count} 行文字` : "未识别到文字"
-      );
-    } catch (e) {
-      onNotify(String(e));
-    } finally {
-      setOcrBusy(false);
-    }
-  };
-
-  const handleSaveImageAs = async (item: ClipboardItem, format: "png" | "webp") => {
-    try {
-      const saved = await invoke<string>("save_clipboard_image_as", {
-        path: item.content,
-        format,
-      });
-      onNotify(`已另存为 ${saved}`);
-    } catch (e) {
-      if (!String(e).includes("取消")) onNotify(String(e));
-    }
   };
 
   const handleSetTag = async (item: ClipboardItem, tag: string | null) => {
@@ -429,8 +399,8 @@ export default function ClipboardView({
   };
 
   const openRowContextMenu = (item: ClipboardItem, clientX: number, clientY: number) => {
-    const x = Math.max(12, Math.min(clientX, window.innerWidth - 210));
-    const y = Math.max(12, Math.min(clientY, window.innerHeight - 280));
+    const x = Math.max(12, Math.min(clientX, window.innerWidth - 220));
+    const y = Math.max(12, Math.min(clientY, window.innerHeight - 332));
     setCtxMenu({ item, x, y });
   };
 
@@ -457,7 +427,7 @@ export default function ClipboardView({
             <button
               key={f.id}
               onClick={() => setKindFilter(f.id)}
-              className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${
                 kindFilter === f.id
                   ? "bg-white/12 text-zinc-100"
                   : "text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
@@ -471,7 +441,7 @@ export default function ClipboardView({
               <span className="mx-1 text-zinc-700">|</span>
               <button
                 onClick={() => setTagFilter("all")}
-                className={`rounded-md px-1.5 py-0.5 text-[10px] transition ${
+                className={`rounded-md px-1.5 py-0.5 text-xs transition ${
                   tagFilter === "all"
                     ? "bg-amber-500/20 text-amber-200"
                     : "text-zinc-500 hover:text-zinc-300"
@@ -483,7 +453,7 @@ export default function ClipboardView({
                 <button
                   key={t}
                   onClick={() => setTagFilter(tagFilter === t ? "all" : t)}
-                  className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] transition ${
+                  className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition ${
                     tagFilter === t
                       ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/35"
                       : "bg-white/5 text-zinc-400 hover:text-zinc-200"
@@ -496,11 +466,11 @@ export default function ClipboardView({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+        <div className="flex items-center gap-1.5 text-xs text-zinc-500">
           <button
             onClick={handleToggleStackRecord}
             title="开启后，每次复制自动按顺序加入粘贴栈；按 Alt+Shift+V 依次吐出粘贴"
-            className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
+            className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition ${
               pasteStack.recording
                 ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40"
                 : pasteStack.items.length > 0
@@ -517,7 +487,7 @@ export default function ClipboardView({
           {pasteStack.items.length > 0 && (
             <button
               onClick={() => setShowStackDrawer((v) => !v)}
-              className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-white/15"
+              className="rounded-md bg-white/8 px-1.5 py-0.5 text-xs text-zinc-300 hover:bg-white/15"
             >
               {showStackDrawer ? "收起栈" : "查看栈"}
             </button>
@@ -525,7 +495,7 @@ export default function ClipboardView({
           <button
             onClick={handleTogglePrivacyMask}
             title="开启后，列表中的 API Key / Token / 手机号将自动打码，防止投屏泄露"
-            className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
+            className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition ${
               privacyMask
                 ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35"
                 : "text-zinc-400 hover:bg-white/6 hover:text-zinc-200"
@@ -548,7 +518,7 @@ export default function ClipboardView({
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             className="overflow-hidden border-b border-sky-500/25 bg-sky-500/[0.07]"
           >
-            <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                 <span className="shrink-0 font-medium text-sky-300">顺序粘贴队列：</span>
                 {pasteStack.items.length === 0 ? (
@@ -559,7 +529,7 @@ export default function ClipboardView({
                       key={`${st.id}-${idx}`}
                       className="flex shrink-0 items-center gap-1 rounded-md border border-sky-400/30 bg-black/35 px-1.5 py-0.5 text-zinc-200"
                     >
-                      <span className="font-mono text-[10px] text-sky-300">#{idx + 1}</span>
+                      <span className="font-mono text-xs text-sky-300">#{idx + 1}</span>
                       <span className="max-w-[110px] truncate">{st.preview}</span>
                       <button
                         onClick={async () => {
@@ -620,7 +590,7 @@ export default function ClipboardView({
                 <button
                   key={qt}
                   onClick={() => handleSetTag(tagEditItem, qt)}
-                  className="rounded-md bg-black/35 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
+                  className="rounded-md bg-black/35 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/25"
                 >
                   {qt}
                 </button>
@@ -634,19 +604,19 @@ export default function ClipboardView({
                   }
                 }}
                 placeholder="自定义标签名后 Enter..."
-                className="w-36 rounded border border-white/15 bg-black/40 px-2 py-0.5 text-[11px] text-zinc-100 focus:border-amber-400 focus:outline-none"
+                className="w-36 rounded border border-white/15 bg-black/40 px-2 py-0.5 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
               />
               {tagEditItem.tag && (
                 <button
                   onClick={() => handleSetTag(tagEditItem, null)}
-                  className="rounded px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/15"
+                  className="rounded px-2 py-0.5 text-xs text-red-300 hover:bg-red-500/15"
                 >
                   清除标签
                 </button>
               )}
               <button
                 onClick={() => setTagEditItem(null)}
-                className="ml-auto rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-white/10"
+                className="ml-auto rounded px-2 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
               >
                 关闭
               </button>
@@ -702,13 +672,13 @@ export default function ClipboardView({
         <div
           ref={listRef}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          className="flint-scroll-mask w-[41%] overflow-y-auto border-r border-white/[0.075] px-2.5 py-2"
+          className={`flint-scroll-mask overflow-y-auto px-2.5 py-2 ${items.length ? "w-[41%] border-r border-white/[0.075]" : "w-full"}`}
         >
           {items.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-zinc-500">
+            <div className="flex h-full flex-col items-center justify-center p-4 text-center text-sm text-zinc-200">
               <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
               <p>暂无剪贴板记录</p>
-              <p className="mt-1 text-[11px] text-zinc-600">
+              <p className="mt-1 text-xs text-zinc-400">
                 在任意应用中 Ctrl+C 复制文本或截图，将自动实时入库
               </p>
             </div>
@@ -746,7 +716,7 @@ export default function ClipboardView({
                       setSelectedIdx(idx);
                       openRowContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flint-pressable group flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-2 text-left transition-colors ${
+                    className={`flint-pressable group flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-1.5 text-left transition-colors ${
                       active
                         ? "bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
                         : "hover:bg-white/[0.04]"
@@ -761,16 +731,16 @@ export default function ClipboardView({
                       }`}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs text-zinc-200">{shownPreview}</div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
+                      <div className="truncate text-sm text-zinc-200">{shownPreview}</div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
                         {item.pinned && <Pin className="h-2.5 w-2.5 text-amber-400" />}
                         {item.tag && (
-                          <span className="rounded bg-amber-500/15 px-1 text-[9px] text-amber-300">
+                          <span className="max-w-24 truncate rounded bg-amber-500/15 px-1 text-xs text-amber-300">
                             {item.tag}
                           </span>
                         )}
                         {hasSecret && (
-                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
+                          <span className="rounded bg-emerald-500/15 px-1 text-xs text-emerald-300">
                             敏感
                           </span>
                         )}
@@ -788,7 +758,7 @@ export default function ClipboardView({
         </div>
 
         {/* Right Detail Inspector */}
-        <div className="flex min-w-0 flex-1 flex-col bg-white/[0.012] p-3.5 overflow-y-auto">
+        <div className={`${items.length ? "flex" : "hidden"} min-w-0 flex-1 flex-col bg-white/[0.012] p-3.5 overflow-y-auto`}>
           {!selected ? (
             <div className="flex h-full items-center justify-center text-xs text-zinc-600">
               选择左侧任意记录查看详情与快捷操作（支持右键菜单）
@@ -797,12 +767,12 @@ export default function ClipboardView({
             <div className="flex h-full flex-col gap-2.5">
               {/* Header actions */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 min-w-0">
-                  <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono uppercase text-[10px]">
+                <div className="flex items-center gap-1.5 text-xs text-zinc-400 min-w-0">
+                  <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono uppercase text-xs">
                     {selected.kind}
                   </span>
                   {selected.tag && (
-                    <span className="rounded bg-amber-500/18 px-1.5 py-0.5 text-[10px] text-amber-300">
+                    <span className="rounded bg-amber-500/18 px-1.5 py-0.5 text-xs text-amber-300">
                       #{selected.tag}
                     </span>
                   )}
@@ -813,7 +783,7 @@ export default function ClipboardView({
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     onClick={() => handlePaste(selected, false, true)}
-                    className="flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
+                    className="flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/30"
                   >
                     <Copy className="h-3 w-3" /> 粘贴
                   </button>
@@ -821,7 +791,7 @@ export default function ClipboardView({
                     <>
                       <button
                         onClick={() => handlePaste(selected, true, true)}
-                        className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                        className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
                       >
                         <ShieldCheck className="h-3 w-3" /> 脱敏
                       </button>
@@ -887,7 +857,7 @@ export default function ClipboardView({
 
               {/* Sensitive Warning Banner */}
               {redactPreview && redactPreview.hit_count > 0 && (
-                <div className="flex items-center justify-between rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                <div className="flex items-center justify-between rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-200">
                   <div className="flex items-center gap-1.5 truncate">
                     <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                     <span className="truncate">
@@ -897,7 +867,7 @@ export default function ClipboardView({
                   </div>
                   <button
                     onClick={() => setShowRedacted((v) => !v)}
-                    className="ml-2 shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] hover:bg-emerald-500/30"
+                    className="ml-2 shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-xs hover:bg-emerald-500/30"
                   >
                     {showRedacted ? "看原文" : "预览脱敏"}
                   </button>
@@ -912,66 +882,12 @@ export default function ClipboardView({
                       <img
                         src={imageMeta.preview_data_url}
                         alt={imageMeta.file_name}
-                        className="max-h-40 rounded-lg border border-white/10 object-contain"
+                        className="max-h-64 rounded-lg border border-white/10 object-contain"
                       />
-                      <div className="text-[11px] text-zinc-400">
+                      <div className="text-xs text-zinc-400">
                         {imageMeta.width}×{imageMeta.height} · {imageMeta.format} ·{" "}
                         {(imageMeta.size_bytes / 1024).toFixed(1)} KB
                       </div>
-                      <div className="flex flex-wrap items-center justify-center gap-1.5">
-                        <button
-                          onClick={() => handleDirectImageOcr(selected)}
-                          disabled={ocrBusy}
-                          className="flint-pressable flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
-                        >
-                          <ScanText className="h-3.5 w-3.5" />{" "}
-                          {ocrBusy ? "识别中..." : "原地 OCR 识字"}
-                        </button>
-                        <button
-                          onClick={() => onSendImageToMedia(selected.content)}
-                          className="flint-pressable flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
-                        >
-                          <Wand2 className="h-3.5 w-3.5" /> 送入媒体盒
-                        </button>
-                        <button
-                          onClick={() => handleSaveImageAs(selected, "png")}
-                          className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/10"
-                        >
-                          <Download className="h-3 w-3" /> 另存 PNG
-                        </button>
-                        <button
-                          onClick={() => handleSaveImageAs(selected, "webp")}
-                          className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/10"
-                        >
-                          <Download className="h-3 w-3" /> 另存 WebP
-                        </button>
-                      </div>
-                      {imageOcr && (
-                        <div className="mt-1 w-full rounded-lg border border-emerald-500/25 bg-black/45 p-2 space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-emerald-300">
-                            <span>
-                              OCR 识别结果（{imageOcr.line_count} 行 · {imageOcr.language}）
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => handleCopyCustom(imageOcr.text, false)}
-                                className="rounded bg-white/10 px-1.5 py-0.5 text-zinc-200 hover:bg-white/20"
-                              >
-                                复制
-                              </button>
-                              <button
-                                onClick={() => handleCopyCustom(imageOcr.text, true)}
-                                className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200 hover:bg-emerald-500/35"
-                              >
-                                脱敏复制
-                              </button>
-                            </div>
-                          </div>
-                          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-zinc-200 select-text">
-                            {imageOcr.text || "（未检测到文字）"}
-                          </pre>
-                        </div>
-                      )}
                     </>
                   ) : (
                     <span className="text-xs text-zinc-500">图片预览加载中或文件已移除</span>
@@ -982,12 +898,12 @@ export default function ClipboardView({
                   <textarea
                     value={editingContent}
                     onChange={(e) => setEditingContent(e.target.value)}
-                    className="min-h-[100px] flex-1 resize-none rounded-xl border border-amber-500/40 bg-black/45 p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none"
+                    className="min-h-[100px] flex-1 resize-none rounded-xl border border-amber-500/40 bg-black/45 p-3 font-mono text-sm leading-relaxed text-zinc-100 focus:outline-none"
                   />
                   <div className="flex items-center justify-end gap-1.5">
                     <button
                       onClick={() => setEditingContent(null)}
-                      className="rounded-md px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/10"
+                      className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-white/10"
                     >
                       取消
                     </button>
@@ -1001,14 +917,14 @@ export default function ClipboardView({
                         setEditingContent(null);
                         onNotify("已粘贴编辑后的内容");
                       }}
-                      className="flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400"
+                      className="flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
                     >
                       <Check className="h-3 w-3" /> 粘贴修改稿
                     </button>
                   </div>
                 </div>
               ) : (
-                <pre className="min-h-[120px] flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/8 bg-black/35 p-3 font-mono text-xs leading-relaxed text-zinc-200 select-text">
+                <pre className="min-h-[120px] flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/8 bg-black/35 p-3 font-mono text-sm leading-relaxed text-zinc-200 select-text">
                   {transformedOutput ??
                     (showRedacted && redactPreview ? redactPreview.redacted : selected.content)}
                 </pre>
@@ -1016,7 +932,7 @@ export default function ClipboardView({
 
               {/* Transformed output action */}
               {transformedOutput !== null && (
-                <div className="flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                <div className="flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
                   <span>已应用格式转换</span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -1042,7 +958,7 @@ export default function ClipboardView({
                     <button
                       key={t.action}
                       onClick={() => handleTransform(t.action)}
-                      className={`rounded-md px-2 py-0.5 text-[11px] transition ${
+                      className={`rounded-md px-2 py-0.5 text-xs transition ${
                         t.recommended
                           ? "border border-amber-500/30 bg-amber-500/12 text-amber-200 hover:bg-amber-500/22"
                           : "border border-white/8 bg-white/[0.03] text-zinc-400 hover:bg-white/8 hover:text-zinc-200"
@@ -1068,7 +984,7 @@ export default function ClipboardView({
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: ctxMenu.x, top: ctxMenu.y, transformOrigin: "top left" }}
             onClick={(e) => e.stopPropagation()}
-            className="flint-glass-popover fixed z-50 w-52 rounded-xl p-1.5 text-xs"
+            className="flint-glass-popover fixed z-50 w-52 max-h-[min(320px,calc(100vh-24px))] overflow-y-auto rounded-xl p-1.5 text-sm"
           >
             <button
               onClick={() => {
@@ -1101,50 +1017,6 @@ export default function ClipboardView({
                   className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
                 >
                   <BookmarkPlus className="h-3.5 w-3.5" /> 存为快捷片段
-                </button>
-              </>
-            )}
-            {ctxMenu.item.kind === "image" && (
-              <>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    handleDirectImageOcr(it);
-                  }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-200 hover:bg-emerald-500/20"
-                >
-                  <ScanText className="h-3.5 w-3.5" /> 原地 OCR 识字
-                </button>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    onSendImageToMedia(it.content);
-                  }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-200 hover:bg-amber-500/20"
-                >
-                  <Wand2 className="h-3.5 w-3.5" /> 发送到媒体盒压缩
-                </button>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    handleSaveImageAs(it, "png");
-                  }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-                >
-                  <Download className="h-3.5 w-3.5" /> 另存为 PNG
-                </button>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    handleSaveImageAs(it, "webp");
-                  }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-                >
-                  <Download className="h-3.5 w-3.5" /> 另存为 WebP
                 </button>
               </>
             )}

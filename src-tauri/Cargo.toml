@@ -28,7 +28,10 @@ chrono.workspace = true
 rfd.workspace = true
 reqwest.workspace = true
 base64.workspace = true
+image.workspace = true
 flint-db = { path = "../crates/flint-db" }
 flint-clipboard = { path = "../crates/flint-clipboard" }
-flint-media = { path = "../crates/flint-media" }
 flint-launcher = { path = "../crates/flint-launcher" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

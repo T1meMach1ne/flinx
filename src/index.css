@@ -78,17 +78,6 @@
     0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
-/* Checkerboard stage backdrop for transparent PNGs in Media Studio */
-.flint-checkerboard {
-  background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-}
-
 /* Tactile pointer-down response (Apple §1: instant press feedback) */
 .flint-pressable {
   transition: transform 90ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease,
@@ -97,6 +86,21 @@
 
 .flint-pressable:active {
   transform: scale(0.972);
+}
+
+@layer base {
+  .flint-shell :where(button:not([role="switch"]), input:not([type="checkbox"], [type="range"]), select) {
+    min-height: 32px;
+  }
+
+  .flint-shell :where(button, select, input, textarea):focus-visible {
+    outline: 2px solid #f59e0b;
+    outline-offset: -2px;
+  }
+}
+
+html[data-theme="dark"] .flint-shell .text-zinc-500 {
+  color: #a1a1aa;
 }
 
 /* Scroll Edge Fade Masks (Apple §12) */
@@ -120,12 +124,12 @@
 /* Optical Typography Helpers (Apple §15) */
 .flint-hero-value {
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  letter-spacing: 0;
   line-height: 1.06;
 }
 
 .flint-section-label {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
   line-height: 1.3;

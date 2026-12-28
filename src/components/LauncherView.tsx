@@ -1270,6 +1270,12 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     [getActionsForItem]
   );
 
+  useEffect(() => {
+    const closeMenu = () => setMenuState(null);
+    window.addEventListener("resize", closeMenu);
+    return () => window.removeEventListener("resize", closeMenu);
+  }, []);
+
   const menuActions = useMemo(
     () => (menuState ? getActionsForItem(menuState.item) : []),
     [menuState, getActionsForItem]
@@ -1495,14 +1501,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
     >
       {/* Active File Dialog Quick Switch Banner */}
       {data?.active_file_dialog && (
-        <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/12 px-4 py-1.5 text-[11px] text-amber-200">
+        <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/12 px-4 py-1.5 text-xs text-amber-200">
           <div className="flex items-center gap-1.5">
             <Send className="h-3.5 w-3.5 text-amber-300" />
             <span>
               检测到活动的系统「打开/保存」文件对话框：搜索任意文件夹并按 <strong>Enter</strong> 即可一键直达！
             </span>
           </div>
-          <span className="font-mono text-[10px] opacity-75">Quick Switch</span>
+          <span className="font-mono text-xs opacity-75">Quick Switch</span>
         </div>
       )}
 
@@ -1518,7 +1524,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 setShowSnippetForm(false);
                 setEditingSnippetId(null);
               }}
-              className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+              className="rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
             >
               取消
             </button>
@@ -1573,14 +1579,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 setShowScriptForm(false);
                 setEditingScriptId(null);
               }}
-              className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+              className="rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
             >
               取消
             </button>
           </div>
 
           {!editingScriptId && scriptPresets.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1 text-xs">
               <span className="text-zinc-400">一键套用预设：</span>
               {scriptPresets.map((pr) => (
                 <button
@@ -1627,7 +1633,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               value={scriptWorkDir}
               onChange={(e) => setScriptWorkDir(e.target.value)}
               placeholder="工作目录（可选）"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
             />
           </div>
           <textarea
@@ -1659,7 +1665,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             className="overflow-hidden border-b border-emerald-500/25 bg-black/45"
           >
             <div className="px-4 py-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-3.5 w-3.5 text-emerald-400" />
                   <span className="font-medium text-zinc-200">
@@ -1667,7 +1673,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   </span>
                   {scriptOutput && !runningScript && (
                     <span
-                      className={`rounded px-1.5 py-0.2 font-mono text-[10px] tabular-nums ${
+                      className={`rounded px-1.5 py-0.2 font-mono text-xs tabular-nums ${
                         scriptOutput.result.exit_code === 0
                           ? "bg-emerald-500/20 text-emerald-300"
                           : "bg-red-500/20 text-red-300"
@@ -1686,21 +1692,21 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           "脚本输出"
                         )
                       }
-                      className="flint-pressable rounded bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/15"
+                      className="flint-pressable rounded bg-white/10 px-2 py-0.5 text-xs text-zinc-200 hover:bg-white/15"
                     >
                       复制输出
                     </button>
                   )}
                   <button
                     onClick={() => setScriptOutput(null)}
-                    className="flint-pressable rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10"
+                    className="flint-pressable rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
                   >
                     关闭
                   </button>
                 </div>
               </div>
               {scriptOutput && !runningScript && (
-                <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/50 p-2 font-mono text-[11px] text-zinc-200 select-text">
+                <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/50 p-2 font-mono text-xs text-zinc-200 select-text">
                   {scriptOutput.result.stdout || scriptOutput.result.stderr || "（无输出）"}
                 </pre>
               )}
@@ -1747,7 +1753,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         <Timer className="h-5 w-5" />
                       </div>
                       <div>
-                        <div className="text-[11px] font-medium text-emerald-300">
+                        <div className="text-xs font-medium text-emerald-300">
                           后台倒计时提醒（到期弹出 Windows 通知）
                         </div>
                         <div className="text-[17px] font-semibold text-zinc-50">
@@ -1755,7 +1761,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                       </div>
                     </div>
-                    <kbd className="flint-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+                    <kbd className="flint-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200">
                       ↵ 开始计时
                     </kbd>
                   </div>
@@ -1802,11 +1808,11 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="text-[11px] font-medium text-amber-300/85">
+                        <div className="text-xs font-medium text-amber-300/85">
                           {item.data.label}
                         </div>
                         {isMultiline ? (
-                          <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-[11px] text-zinc-200 select-text">
+                          <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-xs text-zinc-200 select-text">
                             {item.data.value}
                           </pre>
                         ) : (
@@ -1815,13 +1821,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           </div>
                         )}
                         {item.data.subtitle && (
-                          <div className="mt-0.5 truncate text-[11px] text-zinc-400">
+                          <div className="mt-0.5 truncate text-xs text-zinc-400">
                             {item.data.subtitle}
                           </div>
                         )}
                       </div>
                     </div>
-                    <kbd className="flint-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-[11px] font-medium text-amber-200">
+                    <kbd className="flint-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-xs font-medium text-amber-200">
                       <CornerDownLeft className="h-3.5 w-3.5" /> 复制
                     </kbd>
                   </div>
@@ -1867,22 +1873,22 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.title}
                                 indices={item.data.matched_indices}
                               />
                             </span>
                             {item.data.is_topmost && (
-                              <span className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] text-amber-300">
+                              <span className="rounded bg-amber-500/20 px-1 py-0.2 text-xs text-amber-300">
                                 置顶
                               </span>
                             )}
-                            <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.2 text-[10px] text-violet-300">
+                            <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.2 text-xs text-violet-300">
                               窗口
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">
+                          <div className="truncate text-xs text-zinc-500">
                             {item.data.process_name} · PID {item.data.pid}
                             {item.data.is_minimized ? " · 已最小化" : ""}
                           </div>
@@ -1897,17 +1903,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.title}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.2 text-[10px] text-rose-300">
+                            <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.2 text-xs text-rose-300">
                               系统指令
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">
+                          <div className="truncate text-xs text-zinc-500">
                             {item.data.subtitle}
                           </div>
                         </div>
@@ -1921,17 +1927,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.name}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-[10px] text-indigo-300">
+                            <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-xs text-indigo-300">
                               {item.data.ide_label}
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
                         </div>
                       </>
                     )}
@@ -1943,17 +1949,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.title}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.2 text-[10px] text-cyan-300">
+                            <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.2 text-xs text-cyan-300">
                               {item.data.browser}
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">{item.data.url}</div>
+                          <div className="truncate text-xs text-zinc-500">{item.data.url}</div>
                         </div>
                       </>
                     )}
@@ -1968,7 +1974,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           />
                         ) : (
                           <div
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br text-[11px] font-bold tracking-tight ${monogramHue(
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br text-xs font-bold tracking-tight ${monogramHue(
                               item.data.name
                             )}`}
                           >
@@ -1977,17 +1983,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.name}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-[10px] text-zinc-400">
+                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">
                               {item.data.category === "system" ? "系统" : "应用"}
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
                         </div>
                       </>
                     )}
@@ -1999,17 +2005,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.name}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-sky-500/12 px-1.5 py-0.2 text-[10px] text-sky-300">
+                            <span className="shrink-0 rounded bg-sky-500/12 px-1.5 py-0.2 text-xs text-sky-300">
                               Git
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
                         </div>
                       </>
                     )}
@@ -2025,7 +2031,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                             const badge = fileExtBadge(item.data.name);
                             return badge ? (
                               <div
-                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-[9px] font-bold ${badge.color}`}
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold ${badge.color}`}
                               >
                                 {badge.label.slice(0, 3)}
                               </div>
@@ -2038,17 +2044,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.name}
                                 indices={item.data.matched_indices}
                               />
                             </span>
-                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-[10px] text-zinc-400">
+                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">
                               {item.data.is_dir ? "文件夹" : "文件"}
                             </span>
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">{item.data.path}</div>
+                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
                         </div>
                       </>
                     )}
@@ -2060,19 +2066,19 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.title}
                                 indices={item.data.matched_indices}
                               />
                             </span>
                             {item.data.keyword && (
-                              <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-xs text-amber-300">
                                 {item.data.keyword}
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[10px] text-zinc-500">
+                          <div className="truncate text-xs text-zinc-500">
                             {item.data.body.replace(/\s+/g, " ")}
                           </div>
                         </div>
@@ -2086,23 +2092,23 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               <HighlightedText
                                 text={item.data.title}
                                 indices={item.data.matched_indices}
                               />
                             </span>
                             {item.data.keyword && (
-                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-300">
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-xs text-emerald-300">
                                 {item.data.keyword}
                                 {item.data.args ? ` ${item.data.args}` : ""}
                               </span>
                             )}
-                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-[10px] uppercase text-zinc-400">
+                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs uppercase text-zinc-400">
                               {item.data.shell}
                             </span>
                           </div>
-                          <div className="truncate font-mono text-[10px] text-zinc-500">
+                          <div className="truncate font-mono text-xs text-zinc-500">
                             {item.data.rendered_preview ?? item.data.script}
                           </div>
                         </div>
@@ -2111,15 +2117,15 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                     {item.kind === "port" && (
                       <>
-                        <div className="flex h-7 w-14 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/12 font-mono text-[11px] font-semibold text-emerald-300">
+                        <div className="flex h-7 w-14 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/12 font-mono text-xs font-semibold text-emerald-300">
                           :{item.data.port}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               {item.data.process_name}
                             </span>
-                            <span className="font-mono text-[11px] text-zinc-500">
+                            <span className="font-mono text-xs text-zinc-500">
                               {item.data.protocol} · PID {item.data.pid} · {item.data.memory_mb} MB
                             </span>
                           </div>
@@ -2141,10 +2147,10 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-zinc-100">
+                            <span className="truncate text-sm font-medium text-zinc-100">
                               {item.data.title}
                             </span>
-                            <span className="truncate text-[11px] text-zinc-500">
+                            <span className="truncate text-xs text-zinc-500">
                               {item.data.subtitle}
                             </span>
                           </div>
@@ -2158,7 +2164,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           <Globe className="h-3.5 w-3.5 text-sky-300" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <span className="text-[13px] text-zinc-200">
+                          <span className="text-sm text-zinc-200">
                             在 {item.engineName} 搜索{" "}
                             <span className="font-medium text-amber-300">“{item.query}”</span>
                           </span>
@@ -2175,7 +2181,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           e.stopPropagation();
                           executeItem(item, false);
                         }}
-                        className="flex items-center gap-1 rounded-md bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-300 hover:bg-red-500/30"
+                        className="flex items-center gap-1 rounded-md bg-red-500/15 px-2 py-0.5 text-xs font-medium text-red-300 hover:bg-red-500/30"
                       >
                         <Skull className="h-3 w-3" /> 结束
                       </button>
@@ -2197,7 +2203,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                     {idx < 9 && item.kind !== "port" && (
                       <span
-                        className={`flint-keycap rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                        className={`flint-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
                           isSelected
                             ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/25"
                             : "bg-white/5 text-zinc-500"
@@ -2225,7 +2231,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
             onClick={(e) => e.stopPropagation()}
-            className="flint-glass-popover fixed z-50 w-[244px] overflow-hidden rounded-xl p-1.5"
+            className="flint-glass-popover fixed z-50 w-[244px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl p-1.5"
           >
             {menuActions.map((act, idx) => {
               const Icon = act.icon;
@@ -2255,7 +2261,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     <span className="truncate">{act.label}</span>
                   </span>
                   {act.shortcut && (
-                    <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                    <span className="shrink-0 font-mono text-xs text-zinc-400">
                       {act.shortcut}
                     </span>
                   )}
@@ -2267,7 +2273,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       </AnimatePresence>
 
       {/* Single Unified Contextual HUD Footer */}
-      <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-[11px] text-zinc-400">
+      <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-400">
         <div className="flex items-center gap-2.5">
           <span className="font-medium text-amber-300">{actionHint.primary}</span>
           {actionHint.secondary && (

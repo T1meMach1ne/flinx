@@ -1,4 +1,6 @@
 mod crypto_sync;
+mod image_cache;
+use image_cache::{inspect_image, ImageCache, ImageMetadata};
 
 use base64::Engine;
 use chrono::Utc;
@@ -29,11 +31,6 @@ use flint_launcher::{
     QuickUtilityResult, ScriptPreset, ScriptRunResult, SystemCommandEntry, WebSearchEngine,
     WebSearchMatch, WindowEntry,
 };
-use flint_media::{
-    capabilities as media_capabilities, inspect_image, process_image, run_offline_ocr,
-    ImageMetadata, MediaAction, MediaCapabilities, MediaProcessRequest, MediaProcessResult,
-    OcrResult,
-};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -48,10 +45,6 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-
-fn default_ocr_shortcut() -> String {
-    "Alt+O".to_string()
-}
 
 fn default_quick_switch_shortcut() -> String {
     "Ctrl+G".to_string()
@@ -77,9 +70,6 @@ fn default_panel_opacity() -> u8 {
 pub struct ShortcutConfig {
     pub launcher: String,
     pub clipboard: String,
-    pub media: String,
-    #[serde(default = "default_ocr_shortcut")]
-    pub screenshot_ocr: String,
     #[serde(default = "default_quick_switch_shortcut")]
     pub quick_switch: String,
     #[serde(default = "default_paste_stack_shortcut")]
@@ -91,8 +81,6 @@ impl Default for ShortcutConfig {
         Self {
             launcher: "Alt+Space".to_string(),
             clipboard: "Alt+V".to_string(),
-            media: "Alt+D".to_string(),
-            screenshot_ocr: default_ocr_shortcut(),
             quick_switch: default_quick_switch_shortcut(),
             paste_stack: default_paste_stack_shortcut(),
         }
@@ -209,7 +197,7 @@ struct AppState {
     db: Arc<Mutex<FlintDb>>,
     settings: Arc<Mutex<FlintSettings>>,
     ignore_hash: Arc<Mutex<Option<String>>>,
-    images_dir: PathBuf,
+    images_dir: Arc<ImageCache>,
     file_cache_path: PathBuf,
     portable_mode: bool,
     apps_cache: Mutex<Vec<AppEntry>>,
@@ -231,7 +219,6 @@ struct AppState {
 struct AppStatus {
     version: String,
     db: DbStats,
-    media: MediaCapabilities,
     portable_mode: bool,
     autostart_enabled: bool,
     indexed_apps: usize,
@@ -259,12 +246,6 @@ struct AppStatus {
 struct SaveSettingsResponse {
     settings: FlintSettings,
     shortcut_conflicts: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ScreenshotOcrResponse {
-    image: ImageMetadata,
-    ocr: OcrResult,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -477,6 +458,9 @@ fn resolve_data_dir(app: &tauri::App) -> Result<(PathBuf, bool), Box<dyn std::er
 }
 
 fn position_window_on_active_monitor(window: &tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        return;
+    }
     if let (Ok(cursor), Ok(monitors), Ok(win_size)) = (
         window.cursor_position(),
         window.available_monitors(),
@@ -492,11 +476,26 @@ fn position_window_on_active_monitor(window: &tauri::WebviewWindow) {
         });
 
         if let Some(monitor) = target {
-            let mpos = monitor.position();
-            let msize = monitor.size();
-            let x = mpos.x + ((msize.width as i32 - win_size.width as i32) / 2);
-            let y = mpos.y + ((msize.height as i32 - win_size.height as i32) / 4).max(40);
+            let area = monitor.work_area();
+            let scale = monitor.scale_factor();
+            let current = window.scale_factor().unwrap_or(scale);
+            let inner = window.inner_size().unwrap_or(win_size);
+            // Keep logical dimensions across displays, allowing for the native frame.
+            let fit_axis = |outer: u32, client: u32, available: u32, minimum: f64| {
+                let frame = f64::from(outer.saturating_sub(client)) / current;
+                let limit = (f64::from(available) / scale - frame).floor().max(1.);
+                let min = minimum.min(limit);
+                let size = (f64::from(client) / current).clamp(min, limit);
+                let spare = available.saturating_sub(((size + frame) * scale).round() as u32);
+                (min, size, spare as i32)
+            };
+            let (min_w, w, dx) = fit_axis(win_size.width, inner.width, area.size.width, 840.);
+            let (min_h, h, dy) = fit_axis(win_size.height, inner.height, area.size.height, 560.);
+            let _ = window.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+            let x = area.position.x + dx / 2;
+            let y = area.position.y + dy / 4;
             let _ = window.set_position(PhysicalPosition::new(x, y));
+            let _ = window.set_size(tauri::LogicalSize::new(w, h));
             return;
         }
     }
@@ -551,7 +550,7 @@ fn spawn_clipboard_watcher(
     settings: Arc<Mutex<FlintSettings>>,
     ignore_hash: Arc<Mutex<Option<String>>>,
     paste_stack: Arc<Mutex<PasteStackState>>,
-    images_dir: PathBuf,
+    images_dir: Arc<ImageCache>,
 ) {
     std::thread::spawn(move || {
         let mut last_hash = String::new();
@@ -575,13 +574,11 @@ fn spawn_clipboard_watcher(
                     png_bytes,
                 } => {
                     let h = sha256_hex(&png_bytes);
-                    let file_path = images_dir.join(format!("{}.png", &h[..16]));
-                    let path_str = file_path.to_string_lossy().to_string();
                     let p = format!(
                         "图片截图 {width}×{height} ({:.1} KB)",
                         png_bytes.len() as f64 / 1024.0
                     );
-                    ("image".to_string(), path_str, p, h, Some((file_path, png_bytes)))
+                    ("image".to_string(), String::new(), p, h, Some(png_bytes))
                 }
             };
 
@@ -611,16 +608,17 @@ fn spawn_clipboard_watcher(
                 }
             }
 
-            if let Some((path, bytes)) = image_bytes {
-                if !path.exists() {
-                    let _ = std::fs::create_dir_all(&images_dir);
-                    if std::fs::write(&path, bytes).is_err() {
-                        continue;
-                    }
-                }
-            }
-
             if let Ok(db_guard) = db.lock() {
+                let content = match image_bytes {
+                    Some(bytes) => match images_dir.store(&db_guard, "", &bytes) {
+                        Ok(path) => path.to_string_lossy().into_owned(),
+                        Err(_) => {
+                            last_hash.clear();
+                            continue;
+                        }
+                    },
+                    None => content,
+                };
                 if let Ok(item) = db_guard.upsert_clipboard_item(
                     &kind,
                     &content,
@@ -631,6 +629,9 @@ fn spawn_clipboard_watcher(
                 ) {
                     if let Ok(mut ps) = paste_stack.lock() {
                         if ps.recording {
+                            if item.kind == "image" {
+                                images_dir.retain(Path::new(&item.content));
+                            }
                             ps.items.push_back(PasteStackItem {
                                 id: item.id,
                                 kind: item.kind.clone(),
@@ -643,7 +644,10 @@ fn spawn_clipboard_watcher(
                         }
                     }
                     let _ = app.emit("flint://clipboard-updated", ());
+                } else {
+                    last_hash.clear();
                 }
+                images_dir.collect(&db_guard);
             }
         }
     });
@@ -714,7 +718,6 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
     Ok(AppStatus {
         version: env!("CARGO_PKG_VERSION").to_string(),
         db: stats,
-        media: media_capabilities(),
         portable_mode: state.portable_mode,
         autostart_enabled,
         indexed_apps,
@@ -754,6 +757,30 @@ fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<FlintSetti
     Ok(cfg)
 }
 
+// These values are owned by the clipboard and sync commands, not the settings draft.
+fn merge_runtime_fields(next: &mut FlintSettings, current: &FlintSettings) {
+    next.privacy_mask = current.privacy_mask;
+    next.webdav.last_sync_at = current.webdav.last_sync_at;
+    next.webdav.last_sync_status = current.webdav.last_sync_status.clone();
+}
+
+#[test]
+fn settings_draft_preserves_live_privacy_and_sync_status() {
+    let mut current = FlintSettings::default();
+    let mut draft = current.clone();
+    current.privacy_mask = true;
+    current.webdav.last_sync_at = Some(42);
+    current.webdav.last_sync_status = Some("uploaded".into());
+    draft.webdav.auto_sync = true;
+    draft.theme = "light".into();
+    merge_runtime_fields(&mut draft, &current);
+    assert!(draft.privacy_mask);
+    assert_eq!(draft.webdav.last_sync_at, Some(42));
+    assert_eq!(draft.webdav.last_sync_status.as_deref(), Some("uploaded"));
+    assert!(draft.webdav.auto_sync);
+    assert_eq!(draft.theme, "light");
+}
+
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -780,6 +807,8 @@ fn save_settings(
 
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
+        let mut current = state.settings.lock().map_err(|e| e.to_string())?;
+        merge_runtime_fields(&mut next, &current);
         db.set_setting("max_history", &next.max_history.to_string())
             .map_err(|e| e.to_string())?;
         db.set_setting(
@@ -804,8 +833,6 @@ fn save_settings(
         .map_err(|e| e.to_string())?;
         db.set_setting("theme", &next.theme)
             .map_err(|e| e.to_string())?;
-        db.set_setting("privacy_mask", if next.privacy_mask { "1" } else { "0" })
-            .map_err(|e| e.to_string())?;
         db.set_setting(
             "web_search_engines",
             &serde_json::to_string(&next.web_search_engines).map_err(|e| e.to_string())?,
@@ -825,6 +852,7 @@ fn save_settings(
             .map_err(|e| e.to_string())?;
         db.set_setting("panel_opacity", &next.panel_opacity.to_string())
             .map_err(|e| e.to_string())?;
+        *current = next.clone();
     }
 
     let conflicts = apply_shortcuts(&app, &next.shortcuts);
@@ -837,9 +865,6 @@ fn save_settings(
         *pcache = projects;
     }
 
-    if let Ok(mut guard) = state.settings.lock() {
-        *guard = next.clone();
-    }
     sync_expander_config(&state.db, &state.settings, &state.expander_config);
     schedule_debounced_auto_sync(&app);
 
@@ -902,31 +927,27 @@ fn resolve_webdav_target_url(raw: &str) -> Result<String, String> {
 
 fn persist_webdav_config_and_status(
     app: &AppHandle,
-    submitted: Option<&WebDavConfig>,
+    submitted: &WebDavConfig,
     status_msg: String,
 ) {
     let state = app.state::<AppState>();
     let now = Utc::now().timestamp_millis();
-    let updated_cfg = if let Ok(mut s) = state.settings.lock() {
-        if let Some(cfg) = submitted {
-            s.webdav.url = cfg.url.clone();
-            s.webdav.username = cfg.username.clone();
-            s.webdav.password = cfg.password.clone();
-            s.webdav.passphrase = cfg.passphrase.clone();
-            s.webdav.auto_sync = cfg.auto_sync;
-        }
-        s.webdav.last_sync_at = Some(now);
-        s.webdav.last_sync_status = Some(status_msg);
-        Some(s.webdav.clone())
-    } else {
-        None
+    // Use the same lock order as save_settings. A completed request must not
+    // restore credentials or re-enable auto upload after the user edited them.
+    let Ok(db) = state.db.lock() else {
+        return;
     };
-    if let Some(wd) = updated_cfg {
-        if let Ok(db) = state.db.lock() {
-            if let Ok(json) = serde_json::to_string(&wd) {
-                let _ = db.set_setting("webdav", &json);
-            }
-        }
+    let Ok(mut settings) = state.settings.lock() else {
+        return;
+    };
+    let wd = &mut settings.webdav;
+    if wd.url != submitted.url || wd.username != submitted.username {
+        return;
+    }
+    wd.last_sync_at = Some(now);
+    wd.last_sync_status = Some(status_msg);
+    if let Ok(json) = serde_json::to_string(wd) {
+        let _ = db.set_setting("webdav", &json);
     }
 }
 
@@ -962,7 +983,7 @@ async fn perform_webdav_push(app: &AppHandle, cfg: WebDavConfig) -> Result<Strin
         .map_err(|e| format!("WebDAV 上传连接失败: {e}"))?;
     if !resp.status().is_success() {
         let msg = format!("WebDAV 上传失败，HTTP {}", resp.status());
-        persist_webdav_config_and_status(app, Some(&cfg), msg.clone());
+        persist_webdav_config_and_status(app, &cfg, msg.clone());
         return Err(msg);
     }
     let tag = if encrypted { "AES-256-GCM 密文" } else { "明文 JSON" };
@@ -972,7 +993,7 @@ async fn perform_webdav_push(app: &AppHandle, cfg: WebDavConfig) -> Result<Strin
         bundle.scripts.len(),
         bundle.pinned_clipboard.len()
     );
-    persist_webdav_config_and_status(app, Some(&cfg), msg.clone());
+    persist_webdav_config_and_status(app, &cfg, msg.clone());
     Ok(msg)
 }
 
@@ -1057,7 +1078,7 @@ async fn webdav_pull_sync(
         .map_err(|e| format!("WebDAV 拉取连接失败: {e}"))?;
     if !resp.status().is_success() {
         let msg = format!("WebDAV 拉取失败，HTTP {}", resp.status());
-        persist_webdav_config_and_status(&app, Some(&cfg), msg.clone());
+        persist_webdav_config_and_status(&app, &cfg, msg.clone());
         return Err(msg);
     }
     let text = resp.text().await.map_err(|e| e.to_string())?;
@@ -1071,7 +1092,7 @@ async fn webdav_pull_sync(
     let tag = if encrypted { "已解密" } else { "明文" };
     persist_webdav_config_and_status(
         &app,
-        Some(&cfg),
+        &cfg,
         format!(
             "拉取合并成功（{tag} · {} 片段 · {} 脚本）",
             summary.snippets_merged, summary.scripts_merged
@@ -1143,13 +1164,17 @@ fn toggle_pin_clipboard(
 #[tauri::command]
 fn delete_clipboard(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.delete_clipboard_item(id).map_err(|e| e.to_string())
+    db.delete_clipboard_item(id).map_err(|e| e.to_string())?;
+    state.images_dir.collect(&db);
+    Ok(())
 }
 
 #[tauri::command]
 fn clear_unpinned_clipboard(state: State<'_, AppState>) -> Result<usize, String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.clear_unpinned_clipboard().map_err(|e| e.to_string())
+    let count = db.clear_unpinned_clipboard().map_err(|e| e.to_string())?;
+    state.images_dir.collect(&db);
+    Ok(count)
 }
 
 #[tauri::command]
@@ -1186,9 +1211,13 @@ fn push_to_paste_stack(
 ) -> Result<PasteStackSnapshot, String> {
     let item = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.get_clipboard_item(id)
+        let item = db.get_clipboard_item(id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "剪贴板记录不存在".to_string())?
+            .ok_or_else(|| "剪贴板记录不存在".to_string())?;
+        if item.kind == "image" {
+            state.images_dir.retain(Path::new(&item.content));
+        }
+        item
     };
     let snap = {
         let mut ps = state.paste_stack.lock().map_err(|e| e.to_string())?;
@@ -1296,36 +1325,6 @@ fn pop_paste_stack_and_paste(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn save_clipboard_image_as(path: String, format: String) -> Result<String, String> {
-    let is_webp = format.eq_ignore_ascii_case("webp");
-    let ext = if is_webp { "webp" } else { "png" };
-    let Some(dest) = rfd::FileDialog::new()
-        .set_title("将剪贴板图片另存为")
-        .set_file_name(&format!("flint-image.{ext}"))
-        .add_filter(if is_webp { "WebP 图片" } else { "PNG 图片" }, &[ext])
-        .save_file()
-    else {
-        return Err("已取消另存为".to_string());
-    };
-
-    let res = process_image(&MediaProcessRequest {
-        input_path: path,
-        action: if is_webp {
-            MediaAction::ConvertWebp
-        } else {
-            MediaAction::ConvertPng
-        },
-        quality: Some(90),
-        max_dimension: None,
-    })
-    .map_err(|e| e.to_string())?;
-
-    std::fs::copy(&res.output_path, &dest).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&res.output_path);
-    Ok(dest.to_string_lossy().to_string())
-}
-
-#[tauri::command]
 fn paste_clipboard_item(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1335,9 +1334,13 @@ fn paste_clipboard_item(
 ) -> Result<String, String> {
     let item = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.get_clipboard_item(id)
+        let item = db.get_clipboard_item(id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "剪贴板记录不存在".to_string())?
+            .ok_or_else(|| "剪贴板记录不存在".to_string())?;
+        if item.kind == "image" {
+            state.images_dir.retain(Path::new(&item.content));
+        }
+        item
     };
 
     if item.kind == "image" {
@@ -2364,147 +2367,14 @@ fn paste_snippet(
     Ok(expanded)
 }
 
-// ---- Module B: Media Box & Offline OCR ----
+// ---- Clipboard Image Preview & Shell Helpers ----
 
 #[tauri::command]
-fn inspect_media_file(path: String) -> Result<ImageMetadata, String> {
-    inspect_image(&path).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn load_clipboard_image_for_media(state: State<'_, AppState>) -> Result<ImageMetadata, String> {
-    match read_system_clipboard().map_err(|e| e.to_string())? {
-        Some(CapturedClipboard::Image { png_bytes, .. }) => {
-            let hash = sha256_hex(&png_bytes);
-            std::fs::create_dir_all(&state.images_dir).map_err(|e| e.to_string())?;
-            let path = state.images_dir.join(format!("clip_{}.png", &hash[..16]));
-            std::fs::write(&path, &png_bytes).map_err(|e| e.to_string())?;
-            inspect_image(&path).map_err(|e| e.to_string())
-        }
-        _ => Err("当前系统剪贴板中没有图片，请先截图或复制图片".to_string()),
-    }
-}
-
-#[tauri::command]
-fn process_media_file(
+fn inspect_clipboard_image(
     state: State<'_, AppState>,
-    req: MediaProcessRequest,
-    copy_to_clipboard: bool,
-) -> Result<MediaProcessResult, String> {
-    let result = process_image(&req).map_err(|e| e.to_string())?;
-    if copy_to_clipboard {
-        if let Ok(bytes) = std::fs::read(&result.output_path) {
-            let hash = sha256_hex(&bytes);
-            if let Ok(mut guard) = state.ignore_hash.lock() {
-                *guard = Some(hash);
-            }
-        }
-        let _ = write_image_file_to_clipboard(&result.output_path);
-    }
-    Ok(result)
-}
-
-#[tauri::command]
-fn pick_image_files() -> Vec<String> {
-    rfd::FileDialog::new()
-        .set_title("选择要处理的图片（支持多选）")
-        .add_filter("图片文件", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
-        .pick_files()
-        .map(|paths| {
-            paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-fn process_media_batch(
-    state: State<'_, AppState>,
-    paths: Vec<String>,
-    action: MediaAction,
-    quality: Option<u8>,
-    max_dimension: Option<u32>,
-    copy_last_to_clipboard: bool,
-) -> Result<Vec<MediaProcessResult>, String> {
-    let mut results = Vec::with_capacity(paths.len());
-    for input_path in paths {
-        let res = process_image(&MediaProcessRequest {
-            input_path,
-            action,
-            quality,
-            max_dimension,
-        })
-        .map_err(|e| e.to_string())?;
-        results.push(res);
-    }
-    if copy_last_to_clipboard {
-        if let Some(last) = results.last() {
-            if let Ok(bytes) = std::fs::read(&last.output_path) {
-                let hash = sha256_hex(&bytes);
-                if let Ok(mut guard) = state.ignore_hash.lock() {
-                    *guard = Some(hash);
-                }
-            }
-            let _ = write_image_file_to_clipboard(&last.output_path);
-        }
-    }
-    Ok(results)
-}
-
-async fn run_screenshot_ocr_flow(app: AppHandle, images_dir: PathBuf) -> Result<ScreenshotOcrResponse, String> {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
-
-    let app_clone = app.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let before_hash = match read_system_clipboard() {
-            Ok(Some(CapturedClipboard::Image { png_bytes, .. })) => Some(sha256_hex(&png_bytes)),
-            _ => None,
-        };
-
-        let _ = launch_path("ms-screenclip:");
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(25);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(300));
-            if let Ok(Some(CapturedClipboard::Image { png_bytes, .. })) = read_system_clipboard() {
-                let h = sha256_hex(&png_bytes);
-                if before_hash.as_deref() != Some(h.as_str()) {
-                    std::fs::create_dir_all(&images_dir).map_err(|e| e.to_string())?;
-                    let path = images_dir.join(format!("snip_{}.png", &h[..16]));
-                    std::fs::write(&path, &png_bytes).map_err(|e| e.to_string())?;
-                    let image = inspect_image(&path).map_err(|e| e.to_string())?;
-                    let ocr = run_offline_ocr(&path).map_err(|e| e.to_string())?;
-                    return Ok(ScreenshotOcrResponse { image, ocr });
-                }
-            }
-        }
-        Err("等待截图超时（25 秒内未检测到新剪贴板图片）".to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    show_main_window(&app_clone, Some("media"));
-    if let Ok(ref ok_res) = res {
-        let _ = app_clone.emit("flint://ocr-result", ok_res);
-    }
-    res
-}
-
-#[tauri::command]
-async fn screenshot_and_ocr(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<ScreenshotOcrResponse, String> {
-    run_screenshot_ocr_flow(app, state.images_dir.clone()).await
-}
-
-#[tauri::command]
-fn ocr_media_file(path: String) -> Result<OcrResult, String> {
-    run_offline_ocr(&path).map_err(|e| e.to_string())
+    path: String,
+) -> Result<ImageMetadata, String> {
+    state.images_dir.preview(|| inspect_image(&path))
 }
 
 #[tauri::command]
@@ -2530,15 +2400,13 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_launcher = MenuItem::with_id(app, "open_launcher", "打开主面板 (Alt+Space)", true, None::<&str>)?;
     let open_clipboard = MenuItem::with_id(app, "open_clipboard", "剪贴板历史 (Alt+V)", true, None::<&str>)?;
-    let open_media = MenuItem::with_id(app, "open_media", "媒体处理盒 (Alt+D)", true, None::<&str>)?;
-    let run_ocr = MenuItem::with_id(app, "run_ocr", "一键截屏 OCR (Alt+O)", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置 (Ctrl+,)", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Flint", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
-        &[&open_launcher, &open_clipboard, &open_media, &run_ocr, &open_settings, &sep, &quit],
+        &[&open_launcher, &open_clipboard, &open_settings, &sep, &quit],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("flint-tray")
@@ -2548,14 +2416,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_launcher" => show_main_window(app, Some("launcher")),
             "open_clipboard" => show_main_window(app, Some("clipboard")),
-            "open_media" => show_main_window(app, Some("media")),
-            "run_ocr" => {
-                let app_h = app.clone();
-                let dir = app.state::<AppState>().images_dir.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = run_screenshot_ocr_flow(app_h, dir).await;
-                });
-            }
             "open_settings" => show_main_window(app, Some("settings")),
             "quit" => app.exit(0),
             _ => {}
@@ -2587,8 +2447,6 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
     let entries = [
         ("启动器", cfg.launcher.trim(), "launcher"),
         ("剪贴板", cfg.clipboard.trim(), "clipboard"),
-        ("媒体盒", cfg.media.trim(), "media"),
-        ("截屏 OCR", cfg.screenshot_ocr.trim(), "screenshot_ocr"),
         ("对话框跳转", cfg.quick_switch.trim(), "quick_switch"),
         ("顺序粘贴栈", cfg.paste_stack.trim(), "paste_stack"),
     ];
@@ -2604,14 +2462,7 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
                     if event.state == ShortcutState::Pressed {
                         match action_str.as_str() {
                             "launcher" => toggle_or_switch_window(app, "launcher"),
-                            "clipboard" | "media" => show_main_window(app, Some(&action_str)),
-                            "screenshot_ocr" => {
-                                let app_h = app.clone();
-                                let dir = app.state::<AppState>().images_dir.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = run_screenshot_ocr_flow(app_h, dir).await;
-                                });
-                            }
+                            "clipboard" => show_main_window(app, Some("clipboard")),
                             "quick_switch" => handle_quick_switch_hotkey(app),
                             "paste_stack" => {
                                 let _ = pop_and_paste_stack_internal(app);
@@ -2652,6 +2503,8 @@ pub fn run() {
             std::fs::create_dir_all(&images_dir)?;
 
             let db = FlintDb::open(&db_path)?;
+            let images_dir = Arc::new(ImageCache::new(images_dir));
+            images_dir.collect(&db);
             let autostart = app.autolaunch().is_enabled().unwrap_or(false);
             let initial_settings = load_settings_from_db(&db, portable_mode, autostart);
             let initial_apps = scan_installed_apps();
@@ -2764,7 +2617,6 @@ pub fn run() {
             remove_from_paste_stack,
             clear_paste_stack,
             pop_paste_stack_and_paste,
-            save_clipboard_image_as,
             paste_clipboard_item,
             copy_text,
             redact_preview,
@@ -2800,13 +2652,7 @@ pub fn run() {
             upsert_script,
             delete_script,
             execute_script,
-            inspect_media_file,
-            load_clipboard_image_for_media,
-            pick_image_files,
-            process_media_file,
-            process_media_batch,
-            screenshot_and_ocr,
-            ocr_media_file,
+            inspect_clipboard_image,
             reveal_in_explorer
         ])
         .run(tauri::generate_context!())
