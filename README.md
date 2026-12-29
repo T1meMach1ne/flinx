@@ -17,7 +17,7 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
 ### 2. 全盘 13 万+ 本地文件秒搜 & 右键 / `Ctrl+K` 动作菜单
 ![Flinx Local File Search & Context Menu](docs/screenshots/launcher-files-menu.png)
 
-### 3. 设置中心（按键录制器 · 主题与透明度 · 全局文本展开 · E2EE WebDAV 同步）
+### 3. 设置中心（快捷键录制 · 主题切换 · 全局文本展开 · 自动更新 · E2EE WebDAV 同步）
 ![Flinx Settings](docs/screenshots/settings.png)
 
 ---
@@ -48,7 +48,8 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
 ### 底座、端到端加密同步与双形态分发
 - **WebDAV AES-256-GCM 端到端加密 + 自动同步**：填写可选加密口令即可全程密文上传至坚果云 / Nextcloud，支持修改后 4 秒防抖自动后台同步及 JSON 备份导入/导出。
 - **窗口与外观**：默认 `960×640`，最小 `840×560`（小屏按可用工作区收限）。拖动顶栏移动窗口，拖动边缘或四角调整大小，点击右上角按钮最大化或还原。支持透明度、深浅色主题、全局按键录制与性能诊断。
-- **双形态分发**：支持标准 Windows NSIS 安装包（`Flinx-v0.3.0-x64-setup.exe`）与绿色便携包（`Flinx-v0.3.0-windows-portable.zip`）。
+- **内置自动更新**：启动时静默检测 GitHub Releases 新版本（支持设置页与托盘手动检查、SHA-256 完整性校验及可选国内下载镜像），支持 Windows 安装版/便携版一键更新重启与 macOS DMG 自动下载打开。
+- **双形态分发**：支持标准 Windows NSIS 安装包（`Flinx-v0.1.0-x64-setup.exe`）与绿色便携包（`Flinx-v0.1.0-windows-portable.zip`）。
 
 ---
 
