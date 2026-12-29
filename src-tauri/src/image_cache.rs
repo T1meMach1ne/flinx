@@ -1,6 +1,6 @@
 use base64::Engine;
-use flint_clipboard::sha256_hex;
-use flint_db::FlintDb;
+use flinx_clipboard::sha256_hex;
+use flinx_db::FlinxDb;
 use image::imageops::FilterType;
 use image::{GenericImageView, ImageFormat};
 use serde::{Deserialize, Serialize};
@@ -85,7 +85,7 @@ fn publish_new(dest: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let (tmp, mut file) = loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = dest.with_file_name(format!(".flint-{}-{id}.tmp", std::process::id()));
+        let tmp = dest.with_file_name(format!(".flinx-{}-{id}.tmp", std::process::id()));
         match File::create_new(&tmp) {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -179,7 +179,7 @@ impl ImageCache {
         }
     }
 
-    pub fn store(&self, db: &FlintDb, prefix: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    pub fn store(&self, db: &FlinxDb, prefix: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let _guards = self.guard_root().map_err(|e| e.to_string())?;
         let digest = sha256_hex(bytes);
         let path = self.root.join(format!("{prefix}{}.png", &digest[..16]));
@@ -206,7 +206,7 @@ impl ImageCache {
         Ok(path)
     }
 
-    pub fn collect(&self, db: &FlintDb) {
+    pub fn collect(&self, db: &FlinxDb) {
         let Ok(pending) = db.pending_images() else {
             return;
         };
@@ -356,11 +356,11 @@ fn remove_verified(path: &Path, digest: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn fixture(f: impl FnOnce(&Path, &ImageCache, &FlintDb)) {
-        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("flint-cache-{}", uuid::Uuid::new_v4()));
+    fn fixture(f: impl FnOnce(&Path, &ImageCache, &FlinxDb)) {
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("flinx-cache-{}", uuid::Uuid::new_v4()));
         let cache = ImageCache::new(base.join("images"));
         fs::create_dir_all(&cache.root).unwrap();
-        let db = FlintDb::open(base.join("test.db")).unwrap();
+        let db = FlinxDb::open(base.join("test.db")).unwrap();
         f(&base, &cache, &db);
         drop(db);
         fs::remove_dir_all(base).unwrap();
@@ -389,7 +389,7 @@ mod tests {
         });
     }
 
-    fn record(db: &FlintDb, path: &Path, bytes: &[u8], limit: usize) -> i64 {
+    fn record(db: &FlinxDb, path: &Path, bytes: &[u8], limit: usize) -> i64 {
         db.upsert_clipboard_item(
             "image",
             path.to_str().unwrap(),
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn interrupted_write_never_publishes_partial_or_empty_output() {
-        let dir = std::env::temp_dir().join(format!("flint-write-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("flinx-write-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let dest = dir.join("out.png");
         let result = publish_new(&dest, |f| {
@@ -453,7 +453,7 @@ mod tests {
             let snip = cache.store(db, "snip_", b"snip").unwrap();
             cache.collect(db);
             assert!(b.exists() && clip.exists() && snip.exists());
-            let reopened = FlintDb::open(base.join("test.db")).unwrap();
+            let reopened = FlinxDb::open(base.join("test.db")).unwrap();
             ImageCache::new(cache.root.clone()).collect(&reopened);
             assert!(!b.exists() && !clip.exists() && !snip.exists());
         });
@@ -466,7 +466,7 @@ mod tests {
             fs::write(&a, b"replaced").unwrap();
             let external = base.join(format!("{}.png", &sha256_hex(b"user")[..16]));
             let unknown = cache.root.join("1234567890abcdef.png");
-            let output = cache.root.join("x.flint-png.png");
+            let output = cache.root.join("x.flinx-png.png");
             for path in [&external, &unknown, &output] {
                 fs::write(path, b"user").unwrap();
             }
@@ -500,9 +500,9 @@ mod tests {
             fs::write(&original, b"original").unwrap();
             let result = std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command",
-                    "New-Item -ItemType Junction -Path $env:FLINT_LINK -Target $env:FLINT_REAL -ErrorAction Stop"])
-                .env("FLINT_LINK", &cache.root)
-                .env("FLINT_REAL", &external)
+                    "New-Item -ItemType Junction -Path $env:FLINX_LINK -Target $env:FLINX_REAL -ErrorAction Stop"])
+                .env("FLINX_LINK", &cache.root)
+                .env("FLINX_REAL", &external)
                 .output().unwrap();
             assert!(result.status.success(), "{result:?}");
             db.track_image(
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn publication_and_reference_are_serialized_with_collection() {
         fixture(|base, cache, _| {
-            let lock = Mutex::new(FlintDb::open(base.join("concurrent.db")).unwrap());
+            let lock = Mutex::new(FlinxDb::open(base.join("concurrent.db")).unwrap());
             let writer = lock.lock().unwrap();
             let path = cache.store(&writer, "", b"pending").unwrap();
             std::thread::scope(|scope| {

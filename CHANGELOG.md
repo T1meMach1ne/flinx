@@ -1,18 +1,18 @@
 # Changelog
 
-All notable changes to **Flint** are documented in this file.
+All notable changes to **Flinx** are documented in this file.
 
 ## [0.3.0] - 2026-12-27
 
 ### Added
 - **Direction A — Windows Deep Integration**:
-  - **File Dialog Quick Switch (`Ctrl+G`)**: Automatically detects active Windows Open/Save (`#32770`) dialogs, jumps straight to the active Explorer folder, or sends any Flint-searched folder/project path directly into the dialog (`Enter` or Right-Click → 发送路径至文件对话框).
+  - **File Dialog Quick Switch (`Ctrl+G`)**: Automatically detects active Windows Open/Save (`#32770`) dialogs, jumps straight to the active Explorer folder, or sends any Flinx-searched folder/project path directly into the dialog (`Enter` or Right-Click → 发送路径至文件对话框).
   - **IDE Recent Projects (`p <query>`)**: Read-only local scanner for **VS Code**, **Cursor** (`state.vscdb`), and **JetBrains IDEs** (`recentProjects.xml`) with direct launch and terminal/Quick Switch actions.
   - **Browser Bookmarks (`bm <query>`)**: Local JSON indexing of **Chrome**, **Edge**, and **Brave** bookmarks with Chinese Pinyin fuzzy search.
   - **Window Switcher & Lightweight Tiling (`w <query>`)**: Search and activate open Windows desktop windows, toggle **Always on Top** (`Shift+Enter`), snap **Left / Right / Center 80% / Maximize**, close window, or force-kill process.
   - **System Commands & Pomodoro / Countdown Timer**: Lock screen, turn off display, empty Recycle Bin, toggle Windows Dark/Light mode, flush DNS, mute/volume controls, 25m Pomodoro, and freeform `timer 10m 喝水` / `timer 30s` with top-bar live countdown pill and native Windows notification upon completion.
 - **Direction B — Clipboard × Snippets × OCR Workflows**:
-  - **Global Text Expander**: Low-level Win32 `WH_KEYBOARD_LL` background engine — type `;keyword + Space/Tab` in any app to auto-expand snippets with `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, and `{{cursor}}` cursor repositioning (automatically muted in Flint & password managers).
+  - **Global Text Expander**: Low-level Win32 `WH_KEYBOARD_LL` background engine — type `;keyword + Space/Tab` in any app to auto-expand snippets with `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, and `{{cursor}}` cursor repositioning (automatically muted in Flinx & password managers).
   - **Clipboard Image Direct OCR & Export**: Run offline WinRT OCR right inside ClipboardView, send to Media Box, or Save As PNG / WebP via native dialog; added global **`Alt+O`** hotkey & tray action for one-click Screenshot OCR.
   - **Sequential Paste Stack (`Alt+Shift+V`) & Clipboard Tags**: Record or enqueue multiple clipboard items into a FIFO paste stack for form filling; organize clipboard history with persistent SQLite tags and tag filter pills.
 - **Direction C — Zero-Prefix Inline Converters & Parameterized Scripts**:
@@ -21,7 +21,7 @@ All notable changes to **Flint** are documented in this file.
 - **Direction D — E2EE WebDAV Sync, Performance & Offline Packaging**:
   - **End-to-End Encrypted WebDAV Auto-Sync**: Optional sync passphrase encrypts remote payloads with **AES-256-GCM + PBKDF2-HMAC-SHA256** (100,000 iterations), paired with 4-second debounced background auto-sync and sync status tracking.
   - **Virtualized Clipboard List, Glass Opacity & Live Diagnostics**: Virtualized master list renders thousands of clipboard items at 60fps; live panel opacity slider (`70%–100%`); real-time RSS memory (`MB`) and file-index duration telemetry in Settings & HUD.
-  - **Dual-Artifact Offline Release Pipeline**: Added `scripts/flint-installer.nsi` (Unicode MUI2 setup with Start Menu/Desktop shortcuts & Windows uninstaller) and `scripts/build-release.ps1` producing both `Flint-v0.3.0-x64-setup.exe` and `Flint-v0.3.0-windows-portable.zip` via domestic mirror NSIS caching.
+  - **Dual-Artifact Offline Release Pipeline**: Added `scripts/flinx-installer.nsi` (Unicode MUI2 setup with Start Menu/Desktop shortcuts & Windows uninstaller) and `scripts/build-release.ps1` producing both `Flinx-v0.3.0-x64-setup.exe` and `Flinx-v0.3.0-windows-portable.zip` via domestic mirror NSIS caching.
 
 ## [0.2.0] - 2026-12-27
 

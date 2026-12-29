@@ -22,10 +22,10 @@ import SettingsView from "./components/SettingsView";
 import type {
   ActiveTimerState,
   AppStatus,
-  FlintMode,
-} from "./types/flint";
+  FlinxMode,
+} from "./types/flinx";
 
-const MODES: { id: FlintMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
+const MODES: { id: FlinxMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
   { id: "launcher", label: "启动器", shortcut: launcherKey, icon: Terminal },
   { id: "clipboard", label: "剪贴板", shortcut: clipboardKey, icon: ClipboardList },
   { id: "settings", label: "设置", shortcut: `${primary}+,`, icon: Settings },
@@ -53,7 +53,7 @@ function formatCountdown(endsAtMs: number, nowMs: number): string {
 }
 
 export default function App() {
-  const [mode, setMode] = useState<FlintMode>("launcher");
+  const [mode, setMode] = useState<FlinxMode>("launcher");
   const [maximized, setMaximized] = useState(false);
   const [previewOpacity, setPreviewOpacity] = useState<number>();
   const [query, setQuery] = useState("");
@@ -98,11 +98,11 @@ export default function App() {
 
     const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
     const unlistenNotice = inTauri
-      ? listen<string>("flint://notice", ({ payload }) => notify(payload))
+      ? listen<string>("flinx://notice", ({ payload }) => notify(payload))
       : Promise.resolve(() => {});
     const unlistenMode = inTauri
-      ? listen<string>("flint://switch-mode", (event) => {
-          const next = event.payload as FlintMode;
+      ? listen<string>("flinx://switch-mode", (event) => {
+          const next = event.payload as FlinxMode;
           if (
             next === "launcher" ||
             next === "clipboard" ||
@@ -115,7 +115,7 @@ export default function App() {
       : Promise.resolve(() => {});
 
     const unlistenPrefill = inTauri
-      ? listen<string>("flint://prefill-query", (event) => {
+      ? listen<string>("flinx://prefill-query", (event) => {
           setMode("launcher");
           setQuery(event.payload ?? "");
           setTimeout(() => inputRef.current?.focus(), 25);
@@ -123,19 +123,19 @@ export default function App() {
       : Promise.resolve(() => {});
 
     const unlistenClip = inTauri
-      ? listen("flint://clipboard-updated", () => {
+      ? listen("flinx://clipboard-updated", () => {
           refreshStatus();
         })
       : Promise.resolve(() => {});
 
     const unlistenStack = inTauri
-      ? listen("flint://paste-stack-updated", () => {
+      ? listen("flinx://paste-stack-updated", () => {
           refreshStatus();
         })
       : Promise.resolve(() => {});
 
     const unlistenTimer = inTauri
-      ? listen<ActiveTimerState | null>("flint://timer-updated", (event) => {
+      ? listen<ActiveTimerState | null>("flinx://timer-updated", (event) => {
           setActiveTimer(event.payload ?? null);
           setNowMs(Date.now());
         })
@@ -206,8 +206,8 @@ export default function App() {
     const pct = Math.max(70, Math.min(100, previewOpacity ?? status?.panel_opacity ?? 95));
     const base = pct / 100;
     const deep = Math.min(0.99, base + 0.03);
-    document.documentElement.style.setProperty("--flint-opacity", base.toFixed(2));
-    document.documentElement.style.setProperty("--flint-opacity-deep", deep.toFixed(2));
+    document.documentElement.style.setProperty("--flinx-opacity", base.toFixed(2));
+    document.documentElement.style.setProperty("--flinx-opacity-deep", deep.toFixed(2));
   }, [previewOpacity, status?.panel_opacity]);
 
   const modesWithShortcuts = MODES.map((m) => {
@@ -234,12 +234,12 @@ export default function App() {
           />
         ))}
         <div
-          className={`flint-shell relative flex h-full w-full flex-col overflow-hidden ${
+          className={`flinx-shell relative flex h-full w-full flex-col overflow-hidden ${
             maximized || isMac ? "rounded-none !border-0" : "rounded-[8px]"
           }`}
         >
           {/* Anodized micro-grain & luminous top edge specular catch-light */}
-          <div className="flint-grain pointer-events-none absolute inset-0 z-0" />
+          <div className="flinx-grain pointer-events-none absolute inset-0 z-0" />
           <div className="pointer-events-none absolute inset-x-10 top-0 z-20 h-px bg-gradient-to-r from-transparent via-amber-400/55 to-transparent" />
 
           {/* Hero Command Bar (Drag Region) */}
@@ -270,7 +270,7 @@ export default function App() {
             ) : (
               <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col">
                 <span className="text-[18px] font-semibold text-zinc-100">
-                  Flint 偏好设置
+                  Flinx 偏好设置
                 </span>
               </div>
             )}
@@ -286,14 +286,14 @@ export default function App() {
                     setQuery("");
                     inputRef.current?.focus();
                   }}
-                  className="flint-pressable shrink-0 whitespace-nowrap rounded-lg bg-white/8 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/14"
+                  className="flinx-pressable shrink-0 whitespace-nowrap rounded-lg bg-white/8 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/14"
                 >
                   清空
                 </motion.button>
               )}
             </AnimatePresence>
 
-            {isSearchMode && <kbd data-tauri-drag-region className="flint-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-xs font-medium text-zinc-400">
+            {isSearchMode && <kbd data-tauri-drag-region className="flinx-keycap shrink-0 rounded-md border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-xs font-medium text-zinc-400">
               Tab
             </kbd>}
             {panel && !isMac && (
@@ -302,7 +302,7 @@ export default function App() {
                 title={maximized ? "还原" : "最大化"}
                 aria-label={maximized ? "还原" : "最大化"}
                 onClick={() => panel.toggleMaximize().catch(() => notify("无法切换窗口大小"))}
-                className="flint-pressable grid size-9 shrink-0 place-items-center rounded-lg text-zinc-300 hover:bg-white/10"
+                className="flinx-pressable grid size-9 shrink-0 place-items-center rounded-lg text-zinc-300 hover:bg-white/10"
               >
                 {maximized ? <Copy size={16} /> : <Square size={16} />}
               </button>
@@ -311,7 +311,7 @@ export default function App() {
 
           {/* Sleek Apple Segmented Navigation Rail + Dynamic Status / Timer / Toast Pill */}
           <div className="relative z-10 flex items-center justify-between gap-3 border-b border-white/[0.075] px-5 pb-2.5">
-            <div className="flint-segmented inline-flex shrink-0 items-center gap-0.5 rounded-[11px] p-[3px]">
+            <div className="flinx-segmented inline-flex shrink-0 items-center gap-0.5 rounded-[11px] p-[3px]">
               {modesWithShortcuts.map((m) => {
                 const Icon = m.icon;
                 const active = mode === m.id;
@@ -326,13 +326,13 @@ export default function App() {
                     }}
                     title={m.shortcut}
                     aria-pressed={active}
-                    className={`flint-pressable relative flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium ${
+                    className={`flinx-pressable relative flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium ${
                       active ? "text-amber-300" : "text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
                     {active && (
                       <motion.span
-                        layoutId="flint-mode-pill"
+                        layoutId="flinx-mode-pill"
                         transition={APPLE_SPRING}
                         className="absolute inset-0 rounded-[8px] bg-white/[0.11] ring-1 ring-amber-400/30 shadow-[0_1px_4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.16)]"
                       />
@@ -370,7 +370,7 @@ export default function App() {
                 <button
                   onClick={() => setMode("clipboard")}
                   title="顺序粘贴栈中有待粘贴记录"
-                  className="flint-pressable flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-200 tabular-nums"
+                  className="flinx-pressable flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-200 tabular-nums"
                 >
                   <Layers className="h-3 w-3" /> 栈 {status?.paste_stack_count}
                 </button>
@@ -469,7 +469,7 @@ export default function App() {
             <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-500">
               <div className="flex items-center gap-2.5 tabular-nums">
                 <span className="font-medium text-zinc-400">
-                  Flint v{status?.version ?? "0.1.0"}
+                  Flinx v{status?.version ?? "0.1.0"}
                 </span>
                 <span className="opacity-35">·</span>
                 <span>

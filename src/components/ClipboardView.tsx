@@ -31,7 +31,7 @@ import type {
   RedactResult,
   TransformAction,
   TransformOption,
-} from "../types/flint";
+} from "../types/flinx";
 
 interface ClipboardViewProps {
   query: string;
@@ -167,11 +167,11 @@ export default function ClipboardView({
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       return;
     }
-    const unlistenClip = listen("flint://clipboard-updated", () => {
+    const unlistenClip = listen("flinx://clipboard-updated", () => {
       loadItems();
       loadPasteStack();
     });
-    const unlistenStack = listen<PasteStackSnapshot>("flint://paste-stack-updated", (e) => {
+    const unlistenStack = listen<PasteStackSnapshot>("flinx://paste-stack-updated", (e) => {
       if (e.payload) setPasteStack(e.payload);
     });
     return () => {
@@ -471,7 +471,7 @@ export default function ClipboardView({
           <button
             onClick={handleToggleStackRecord}
             title={`顺序粘贴 (${stackKey})`}
-            className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition ${
+            className={`flinx-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition ${
               pasteStack.recording
                 ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40"
                 : pasteStack.items.length > 0
@@ -553,7 +553,7 @@ export default function ClipboardView({
                 {pasteStack.items.length > 0 && (
                   <button
                     onClick={handlePopStack}
-                    className="flint-pressable flex items-center gap-1 rounded-md bg-sky-500/25 px-2 py-0.5 font-medium text-sky-200 hover:bg-sky-500/35"
+                    className="flinx-pressable flex items-center gap-1 rounded-md bg-sky-500/25 px-2 py-0.5 font-medium text-sky-200 hover:bg-sky-500/35"
                   >
                     <Play className="h-3 w-3" /> 出栈粘贴 ({stackKey})
                   </button>
@@ -652,13 +652,13 @@ export default function ClipboardView({
               />
               <button
                 onClick={handleConfirmSaveSnippet}
-                className="flint-pressable rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+                className="flinx-pressable rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
               >
                 保存
               </button>
               <button
                 onClick={() => setSaveSnippetItem(null)}
-                className="flint-pressable rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
+                className="flinx-pressable rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
               >
                 取消
               </button>
@@ -673,7 +673,7 @@ export default function ClipboardView({
         <div
           ref={listRef}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          className={`flint-scroll-mask overflow-y-auto px-2.5 py-2 ${items.length ? "w-[41%] border-r border-white/[0.075]" : "w-full"}`}
+          className={`flinx-scroll-mask overflow-y-auto px-2.5 py-2 ${items.length ? "w-[41%] border-r border-white/[0.075]" : "w-full"}`}
         >
           {items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-4 text-center text-sm text-zinc-200">
@@ -717,7 +717,7 @@ export default function ClipboardView({
                       setSelectedIdx(idx);
                       openRowContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flint-pressable group flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-1.5 text-left transition-colors ${
+                    className={`flinx-pressable group flex w-full items-start gap-2.5 rounded-[11px] px-2.5 py-1.5 text-left transition-colors ${
                       active
                         ? "bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
                         : "hover:bg-white/[0.04]"
@@ -985,7 +985,7 @@ export default function ClipboardView({
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: ctxMenu.x, top: ctxMenu.y, transformOrigin: "top left" }}
             onClick={(e) => e.stopPropagation()}
-            className="flint-glass-popover fixed z-50 w-52 max-h-[min(320px,calc(100vh-24px))] overflow-y-auto rounded-xl p-1.5 text-sm"
+            className="flinx-glass-popover fixed z-50 w-52 max-h-[min(320px,calc(100vh-24px))] overflow-y-auto rounded-xl p-1.5 text-sm"
           >
             <button
               onClick={() => {
@@ -993,7 +993,7 @@ export default function ClipboardView({
                 setCtxMenu(null);
                 handlePaste(it, false, true);
               }}
-              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100"
+              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100"
             >
               <Copy className="h-3.5 w-3.5" /> 原样粘贴
             </button>
@@ -1005,7 +1005,7 @@ export default function ClipboardView({
                     setCtxMenu(null);
                     handlePaste(it, true, true);
                   }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
+                  className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" /> AI 脱敏粘贴
                 </button>
@@ -1015,7 +1015,7 @@ export default function ClipboardView({
                     setCtxMenu(null);
                     openSaveAsSnippet(it);
                   }}
-                  className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
+                  className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
                 >
                   <BookmarkPlus className="h-3.5 w-3.5" /> 存为快捷片段
                 </button>
@@ -1027,7 +1027,7 @@ export default function ClipboardView({
                 setCtxMenu(null);
                 handlePushToStack(it);
               }}
-              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-300 hover:bg-sky-500/20"
+              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-300 hover:bg-sky-500/20"
             >
               <Layers className="h-3.5 w-3.5" /> 加入顺序粘贴栈
             </button>
@@ -1038,7 +1038,7 @@ export default function ClipboardView({
                 setTagEditItem(it);
                 setTagInput(it.tag ?? "");
               }}
-              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
+              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
             >
               <Tag className="h-3.5 w-3.5" /> 设置 / 修改标签
             </button>
@@ -1048,7 +1048,7 @@ export default function ClipboardView({
                 setCtxMenu(null);
                 handleTogglePin(it);
               }}
-              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
+              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
             >
               <Pin className="h-3.5 w-3.5" /> {ctxMenu.item.pinned ? "取消置顶" : "置顶"}
             </button>
@@ -1058,7 +1058,7 @@ export default function ClipboardView({
                 setCtxMenu(null);
                 handleDelete(it);
               }}
-              className="flint-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-300 hover:bg-red-500/20"
+              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-300 hover:bg-red-500/20"
             >
               <Trash2 className="h-3.5 w-3.5" /> 删除
             </button>

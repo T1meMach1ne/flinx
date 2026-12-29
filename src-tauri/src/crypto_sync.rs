@@ -3,7 +3,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::Engine;
-use flint_db::SyncBundle;
+use flinx_db::SyncBundle;
 use pbkdf2::pbkdf2_hmac;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -13,7 +13,8 @@ const KDF_ITERATIONS: u32 = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncryptedSyncEnvelope {
-    pub flint_e2ee: u8,
+    #[serde(alias = "flint_e2ee")]
+    pub flinx_e2ee: u8,
     pub kdf: String,
     pub iterations: u32,
     pub salt: String,
@@ -47,7 +48,7 @@ pub fn encode_sync_payload(bundle: &SyncBundle, passphrase: &str) -> Result<Stri
         .map_err(|e| format!("端到端加密失败: {e}"))?;
 
     let env = EncryptedSyncEnvelope {
-        flint_e2ee: 1,
+        flinx_e2ee: 1,
         kdf: "pbkdf2-hmac-sha256".to_string(),
         iterations: KDF_ITERATIONS,
         salt: base64::engine::general_purpose::STANDARD.encode(salt),
@@ -61,7 +62,7 @@ pub fn encode_sync_payload(bundle: &SyncBundle, passphrase: &str) -> Result<Stri
 /// Returns `(bundle, was_encrypted)`.
 pub fn decode_sync_payload(raw: &str, passphrase: &str) -> Result<(SyncBundle, bool), String> {
     if let Ok(env) = serde_json::from_str::<EncryptedSyncEnvelope>(raw) {
-        if env.flint_e2ee == 1 {
+        if env.flinx_e2ee == 1 {
             let pass = passphrase.trim();
             if pass.is_empty() {
                 return Err("远端同步文件已开启端到端加密，请先填写「加密同步口令」".to_string());
@@ -120,7 +121,7 @@ mod tests {
     fn e2ee_roundtrip_and_wrong_passphrase() {
         let b = sample_bundle();
         let enc = encode_sync_payload(&b, "my-super-secret-pass").expect("encrypt");
-        assert!(enc.contains("flint_e2ee"));
+        assert!(enc.contains("flinx_e2ee"));
         assert!(!enc.contains("1735296000000"));
 
         // Correct passphrase decrypts cleanly

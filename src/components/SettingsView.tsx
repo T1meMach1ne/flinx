@@ -22,13 +22,13 @@ import {
 import type {
   AppStatus,
   CustomRedactRule,
-  FlintSettings,
+  FlinxSettings,
   SaveSettingsResponse,
   ShortcutConfig,
   SyncImportSummary,
   WebDavPullResponse,
   WebSearchEngine,
-} from "../types/flint";
+} from "../types/flinx";
 
 interface SettingsViewProps {
   active: boolean;
@@ -54,7 +54,7 @@ function AppleSwitch({
       aria-label={label}
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`flint-pressable relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] transition-colors ${
+      className={`flinx-pressable relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full p-[2px] transition-colors ${
         checked
           ? "bg-amber-500 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)]"
           : "bg-white/14 shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]"
@@ -85,8 +85,8 @@ export default function SettingsView({
   onNotify,
   onRefreshStatus,
 }: SettingsViewProps) {
-  const [settings, setSettings] = useState<FlintSettings | null>(null);
-  const [saved, setSaved] = useState<FlintSettings | null>(null);
+  const [settings, setSettings] = useState<FlinxSettings | null>(null);
+  const [saved, setSaved] = useState<FlinxSettings | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [syncError, setSyncError] = useState("");
@@ -129,7 +129,7 @@ export default function SettingsView({
     if (status?.webdav_last_sync_status) setSyncError("");
   }, [status?.webdav_last_sync_status]);
 
-  const loadSnapshot = (value: FlintSettings) => {
+  const loadSnapshot = (value: FlinxSettings) => {
     setSaved(value);
     setSettings(value);
     setIgnoredInput(value.ignored_apps.join(", "));
@@ -139,9 +139,9 @@ export default function SettingsView({
   useEffect(() => {
     if (!active || saved) return;
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
-      const fallback: FlintSettings = {
+      const fallback: FlinxSettings = {
         max_history: 500,
-        ignored_apps: ["1password.exe", "bitwarden.exe", "keepass.exe", "flint.exe"],
+        ignored_apps: ["1password.exe", "bitwarden.exe", "keepass.exe", "flinx.exe"],
         workspace_roots: ["D:\\JavaProject"],
         custom_redact_rules: [],
         autostart: false,
@@ -162,7 +162,7 @@ export default function SettingsView({
       return;
     }
     let cancelled = false;
-    invoke<FlintSettings>("get_settings")
+    invoke<FlinxSettings>("get_settings")
       .then((s) => { if (!cancelled) loadSnapshot(s); })
       .catch(() => { if (!cancelled) onNotify("读取设置失败"); });
     return () => { cancelled = true; };
@@ -202,7 +202,7 @@ export default function SettingsView({
 
   const handleSave = async () => {
     setSaving(true);
-    const updated: FlintSettings = {
+    const updated: FlinxSettings = {
       ...settings,
       privacy_mask: status?.privacy_mask ?? settings.privacy_mask,
       ignored_apps: ignoredInput
@@ -306,7 +306,7 @@ export default function SettingsView({
     setSyncError("");
     try {
       const sum = await invoke<SyncImportSummary>("import_backup_file");
-      const fresh = await invoke<FlintSettings>("get_settings");
+      const fresh = await invoke<FlinxSettings>("get_settings");
       loadSnapshot(fresh);
       onRefreshStatus();
       onNotify(
@@ -325,7 +325,7 @@ export default function SettingsView({
     setSyncError("");
     try {
       const msg = await invoke<string>("webdav_push_sync", { cfg: settings.webdav });
-      const fresh = await invoke<FlintSettings>("get_settings");
+      const fresh = await invoke<FlinxSettings>("get_settings");
       loadSnapshot(fresh);
       onRefreshStatus();
       onNotify(msg);
@@ -346,7 +346,7 @@ export default function SettingsView({
       const resp = await invoke<WebDavPullResponse>("webdav_pull_sync", {
         cfg: settings.webdav,
       });
-      const fresh = await invoke<FlintSettings>("get_settings");
+      const fresh = await invoke<FlinxSettings>("get_settings");
       loadSnapshot(fresh);
       onRefreshStatus();
       onNotify(
@@ -361,7 +361,7 @@ export default function SettingsView({
     }
   };
 
-  const updateWebDav = (patch: Partial<FlintSettings["webdav"]>) => {
+  const updateWebDav = (patch: Partial<FlinxSettings["webdav"]>) => {
     const base = settings.webdav ?? {
       url: "",
       username: "",
@@ -421,7 +421,7 @@ export default function SettingsView({
 
   return (
     <div className="flex h-full flex-col text-sm">
-      <div inert={saving || syncBusy} className="flint-scroll-mask min-h-0 flex-1 overflow-y-auto px-5 py-3">
+      <div inert={saving || syncBusy} className="flinx-scroll-mask min-h-0 flex-1 overflow-y-auto px-5 py-3">
         <div className="mx-auto max-w-4xl">
           {conflicts.length > 0 && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/12 p-3 text-amber-200 space-y-1">
@@ -447,7 +447,7 @@ export default function SettingsView({
             </div>
             <div className="flex min-h-12 items-center justify-between text-zinc-200">
               <span>主题</span>
-              <div className="flint-segmented inline-flex items-center gap-0.5 rounded-lg p-0.5">
+              <div className="flinx-segmented inline-flex items-center gap-0.5 rounded-lg p-0.5">
                 {(
                   [
                     { id: "dark", label: "深色" },
@@ -459,7 +459,7 @@ export default function SettingsView({
                     key={t.id}
                     aria-pressed={settings.theme === t.id}
                     onClick={() => setSettings({ ...settings, theme: t.id })}
-                    className={`flint-pressable rounded-md px-3 py-0.5 text-xs font-medium ${
+                    className={`flinx-pressable rounded-md px-3 py-0.5 text-xs font-medium ${
                       settings.theme === t.id
                         ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35"
                         : "text-zinc-400 hover:text-zinc-200"
@@ -637,7 +637,7 @@ export default function SettingsView({
                   <button onClick={() => setConfirmClear(false)} className="px-3 text-zinc-300">取消</button>
                   <button
                     onClick={handleClearUnpinned}
-                    className="flint-pressable flex w-fit items-center gap-1.5 rounded-lg bg-red-500/14 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/24"
+                    className="flinx-pressable flex w-fit items-center gap-1.5 rounded-lg bg-red-500/14 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/24"
                   >
                     <Trash2 className="h-3.5 w-3.5" /> 确认清空
                   </button>
@@ -723,13 +723,13 @@ export default function SettingsView({
                   <div className="flex items-center gap-1.5">
                     <button
                       onClick={handleExportBackup}
-                      className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
+                      className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
                     >
                       <Download className="h-3 w-3" /> 导出 JSON
                     </button>
                     <button
                       onClick={handleImportBackup}
-                      className="flint-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
+                      className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
                     >
                       <Upload className="h-3 w-3" /> 导入 JSON
                     </button>
@@ -785,14 +785,14 @@ export default function SettingsView({
                   <button
                     onClick={handleWebDavPush}
                     disabled={syncBusy}
-                    className="flint-pressable flex items-center gap-1 rounded-lg bg-sky-500/18 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/28 disabled:opacity-45"
+                    className="flinx-pressable flex items-center gap-1 rounded-lg bg-sky-500/18 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/28 disabled:opacity-45"
                   >
                     <CloudUpload className="h-3.5 w-3.5" /> 上传同步
                   </button>
                   <button
                     onClick={handleWebDavPull}
                     disabled={syncBusy}
-                    className="flint-pressable flex items-center gap-1 rounded-lg bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/28 disabled:opacity-45"
+                    className="flinx-pressable flex items-center gap-1 rounded-lg bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/28 disabled:opacity-45"
                   >
                     <CloudDownload className="h-3.5 w-3.5" /> 拉取合并
                   </button>

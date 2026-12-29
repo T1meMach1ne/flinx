@@ -96,12 +96,12 @@ pub struct SyncImportSummary {
     pub pinned_merged: usize,
 }
 
-pub struct FlintDb {
+pub struct FlinxDb {
     conn: Connection,
     path: String,
 }
 
-impl FlintDb {
+impl FlinxDb {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
         let path_ref = path.as_ref();
         if let Some(parent) = path_ref.parent() {
@@ -1130,12 +1130,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn temp_db() -> (FlintDb, std::path::PathBuf) {
+    fn temp_db() -> (FlinxDb, std::path::PathBuf) {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let tmp = std::env::temp_dir().join(format!("flint_test_{}_{}.db", std::process::id(), n));
+        let tmp = std::env::temp_dir().join(format!("flinx_test_{}_{}.db", std::process::id(), n));
         let _ = std::fs::remove_file(&tmp);
-        let db = FlintDb::open(&tmp).expect("open db");
+        let db = FlinxDb::open(&tmp).expect("open db");
         (db, tmp)
     }
 

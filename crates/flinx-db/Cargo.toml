@@ -1,5 +1,5 @@
 [package]
-name = "flint-db"
+name = "flinx-db"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

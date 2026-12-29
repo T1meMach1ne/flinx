@@ -3,24 +3,24 @@ mod image_cache;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(not(target_os = "macos"))]
-use flint_clipboard::{get_foreground_app_name, simulate_paste};
+use flinx_clipboard::{get_foreground_app_name, simulate_paste};
 use image_cache::{inspect_image, ImageCache, ImageMetadata};
 
 use base64::Engine;
 use chrono::Utc;
 use crypto_sync::{decode_sync_payload, encode_sync_payload};
-use flint_clipboard::{
+use flinx_clipboard::{
     classify_text, detect_available_transforms, make_preview,
     read_system_clipboard, redact_with_custom_rules, sha256_hex,
     start_text_expander, transform_text, write_image_file_to_clipboard, write_text_to_clipboard,
     CapturedClipboard, CustomRedactRule, ExpanderConfig, ExpanderEntry, RedactResult,
     TransformAction, TransformOption,
 };
-use flint_db::{
-    ClipboardItem, DbStats, FlintDb, ScriptCommand, Snippet, SyncImportSummary, UpsertScriptInput,
+use flinx_db::{
+    ClipboardItem, DbStats, FlinxDb, ScriptCommand, Snippet, SyncImportSummary, UpsertScriptInput,
     UpsertSnippetInput,
 };
-use flint_launcher::{
+use flinx_launcher::{
     compute_pinyin, current_unix_timestamp, default_web_search_engines, evaluate_inline_query,
     execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, is_file_dialog_hwnd,
@@ -36,7 +36,7 @@ use flint_launcher::{
     SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
 #[cfg(not(target_os = "macos"))]
-use flint_launcher::show_windows_notification;
+use flinx_launcher::show_windows_notification;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -109,7 +109,7 @@ pub struct WebDavConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FlintSettings {
+pub struct FlinxSettings {
     pub max_history: usize,
     pub ignored_apps: Vec<String>,
     pub workspace_roots: Vec<String>,
@@ -138,7 +138,7 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
-impl Default for FlintSettings {
+impl Default for FlinxSettings {
     fn default() -> Self {
         let mut default_roots = Vec::new();
         #[cfg(target_os = "macos")]
@@ -160,14 +160,14 @@ impl Default for FlintSettings {
             max_history: 500,
             ignored_apps: if cfg!(target_os = "macos") {
                 ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
-                 "org.keepassxc.keepassxc", "dev.flint.desktop"].map(String::from).to_vec()
+                 "org.keepassxc.keepassxc", "dev.flinx.desktop"].map(String::from).to_vec()
             } else { vec![
                 "1password.exe".to_string(),
                 "bitwarden.exe".to_string(),
                 "keepass.exe".to_string(),
                 "keepassxc.exe".to_string(),
                 "lastpass.exe".to_string(),
-                "flint.exe".to_string(),
+                "flinx.exe".to_string(),
             ] },
             workspace_roots: default_roots,
             custom_redact_rules: Vec::new(),
@@ -213,8 +213,8 @@ pub struct ActiveTimerState {
 }
 
 struct AppState {
-    db: Arc<Mutex<FlintDb>>,
-    settings: Arc<Mutex<FlintSettings>>,
+    db: Arc<Mutex<FlinxDb>>,
+    settings: Arc<Mutex<FlinxSettings>>,
     ignore_hash: Arc<Mutex<Option<String>>>,
     images_dir: Arc<ImageCache>,
     file_cache_path: PathBuf,
@@ -263,7 +263,7 @@ struct AppStatus {
 
 #[derive(Debug, Clone, Serialize)]
 struct SaveSettingsResponse {
-    settings: FlintSettings,
+    settings: FlinxSettings,
     shortcut_conflicts: Vec<String>,
 }
 
@@ -313,8 +313,8 @@ struct WebDavPullResponse {
     remote_exported_at: i64,
 }
 
-fn load_settings_from_db(db: &FlintDb, portable_mode: bool, autostart: bool) -> FlintSettings {
-    let mut cfg = FlintSettings::default();
+fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> FlinxSettings {
+    let mut cfg = FlinxSettings::default();
     cfg.portable_mode = portable_mode;
     cfg.autostart = autostart;
 
@@ -382,8 +382,8 @@ fn load_settings_from_db(db: &FlintDb, portable_mode: bool, autostart: bool) -> 
 }
 
 fn sync_expander_config(
-    db: &Arc<Mutex<FlintDb>>,
-    settings: &Arc<Mutex<FlintSettings>>,
+    db: &Arc<Mutex<FlinxDb>>,
+    settings: &Arc<Mutex<FlinxSettings>>,
     expander_config: &Arc<RwLock<ExpanderConfig>>,
 ) {
     let (enabled, prefix, ignored_apps) = settings
@@ -471,7 +471,7 @@ fn bundle_parent(dir: &Path) -> &Path {
 
 #[test]
 fn mac_bundle_portable_location_and_shortcuts() {
-    assert_eq!(bundle_parent(Path::new("/USB/Flint.app/Contents/MacOS")), Path::new("/USB"));
+    assert_eq!(bundle_parent(Path::new("/USB/Flinx.app/Contents/MacOS")), Path::new("/USB"));
     assert_eq!(bundle_parent(Path::new("/dev/debug")), Path::new("/dev/debug"));
     for key in ["Command+Shift+Space", "Command+Shift+V", "Command+Shift+B"] {
         assert!(key.parse::<Shortcut>().is_ok(), "{key}");
@@ -487,9 +487,9 @@ fn resolve_data_dir(app: &tauri::App) -> Result<(PathBuf, bool), Box<dyn std::er
     if let Some(dir) = exe_dir {
         #[cfg(target_os = "macos")]
         let dir = bundle_parent(&dir);
-        if has_portable_flag || dir.join("portable").exists() || dir.join("flint.portable").exists()
+        if has_portable_flag || dir.join("portable").exists() || dir.join("flinx.portable").exists()
         {
-            let data_dir = dir.join("flint-data");
+            let data_dir = dir.join("flinx-data");
             std::fs::create_dir_all(&data_dir)?;
             return Ok((data_dir, true));
         }
@@ -604,7 +604,7 @@ fn show_main_window(app: &AppHandle, mode: Option<&str>) {
         let _ = window.unminimize();
         let _ = window.set_focus();
         if let Some(m) = mode {
-            let _ = window.emit("flint://switch-mode", m);
+            let _ = window.emit("flinx://switch-mode", m);
         }
     }
 }
@@ -624,8 +624,8 @@ fn toggle_or_switch_window(app: &AppHandle, mode: &str) {
 
 fn spawn_clipboard_watcher(
     app: AppHandle,
-    db: Arc<Mutex<FlintDb>>,
-    settings: Arc<Mutex<FlintSettings>>,
+    db: Arc<Mutex<FlinxDb>>,
+    settings: Arc<Mutex<FlinxSettings>>,
     ignore_hash: Arc<Mutex<Option<String>>>,
     paste_stack: Arc<Mutex<PasteStackState>>,
     images_dir: Arc<ImageCache>,
@@ -740,7 +740,7 @@ fn spawn_clipboard_watcher(
                             }
                         }
                     }
-                    let _ = app.emit("flint://clipboard-updated", ());
+                    let _ = app.emit("flinx://clipboard-updated", ());
                 } else {
                     last_hash.clear();
                 }
@@ -847,7 +847,7 @@ fn hide_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<FlintSettings, String> {
+fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<FlinxSettings, String> {
     let mut cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
     cfg.autostart = app.autolaunch().is_enabled().unwrap_or(cfg.autostart);
     cfg.portable_mode = state.portable_mode;
@@ -855,7 +855,7 @@ fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<FlintSetti
 }
 
 // These values are owned by the clipboard and sync commands, not the settings draft.
-fn merge_runtime_fields(next: &mut FlintSettings, current: &FlintSettings) {
+fn merge_runtime_fields(next: &mut FlinxSettings, current: &FlinxSettings) {
     next.privacy_mask = current.privacy_mask;
     next.webdav.last_sync_at = current.webdav.last_sync_at;
     next.webdav.last_sync_status = current.webdav.last_sync_status.clone();
@@ -863,7 +863,7 @@ fn merge_runtime_fields(next: &mut FlintSettings, current: &FlintSettings) {
 
 #[test]
 fn settings_draft_preserves_live_privacy_and_sync_status() {
-    let mut current = FlintSettings::default();
+    let mut current = FlinxSettings::default();
     let mut draft = current.clone();
     current.privacy_mask = true;
     current.webdav.last_sync_at = Some(42);
@@ -882,7 +882,7 @@ fn settings_draft_preserves_live_privacy_and_sync_status() {
 fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    mut next: FlintSettings,
+    mut next: FlinxSettings,
 ) -> Result<SaveSettingsResponse, String> {
     next.max_history = next.max_history.clamp(20, 5000);
     next.panel_opacity = next.panel_opacity.clamp(70, 100);
@@ -1018,7 +1018,7 @@ fn resolve_webdav_target_url(raw: &str) -> Result<String, String> {
     if trimmed.ends_with(".json") {
         Ok(trimmed.to_string())
     } else {
-        Ok(format!("{}/flint-sync.json", trimmed.trim_end_matches('/')))
+        Ok(format!("{}/flinx-sync.json", trimmed.trim_end_matches('/')))
     }
 }
 
@@ -1103,9 +1103,9 @@ fn export_backup_file(state: State<'_, AppState>) -> Result<String, String> {
     };
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title("导出 Flint 配置与资产备份")
-        .set_file_name("flint-backup.json")
-        .add_filter("Flint JSON 备份", &["json"])
+        .set_title("导出 Flinx 配置与资产备份")
+        .set_file_name("flinx-backup.json")
+        .add_filter("Flinx JSON 备份", &["json"])
         .save_file()
     else {
         return Err("已取消导出".to_string());
@@ -1122,8 +1122,8 @@ fn import_backup_file(
     state: State<'_, AppState>,
 ) -> Result<SyncImportSummary, String> {
     let Some(path) = rfd::FileDialog::new()
-        .set_title("导入 Flint 备份文件")
-        .add_filter("Flint JSON 备份", &["json"])
+        .set_title("导入 Flinx 备份文件")
+        .add_filter("Flinx JSON 备份", &["json"])
         .pick_file()
     else {
         return Err("已取消导入".to_string());
@@ -1296,7 +1296,7 @@ fn toggle_paste_stack_recording(
             items: ps.items.iter().cloned().collect(),
         }
     };
-    let _ = app.emit("flint://paste-stack-updated", &snap);
+    let _ = app.emit("flinx://paste-stack-updated", &snap);
     Ok(snap)
 }
 
@@ -1329,7 +1329,7 @@ fn push_to_paste_stack(
             items: ps.items.iter().cloned().collect(),
         }
     };
-    let _ = app.emit("flint://paste-stack-updated", &snap);
+    let _ = app.emit("flinx://paste-stack-updated", &snap);
     Ok(snap)
 }
 
@@ -1349,7 +1349,7 @@ fn remove_from_paste_stack(
             items: ps.items.iter().cloned().collect(),
         }
     };
-    let _ = app.emit("flint://paste-stack-updated", &snap);
+    let _ = app.emit("flinx://paste-stack-updated", &snap);
     Ok(snap)
 }
 
@@ -1367,7 +1367,7 @@ fn clear_paste_stack(
             items: Vec::new(),
         }
     };
-    let _ = app.emit("flint://paste-stack-updated", &snap);
+    let _ = app.emit("flinx://paste-stack-updated", &snap);
     Ok(snap)
 }
 
@@ -1414,7 +1414,7 @@ fn pop_and_paste_stack_internal(app: &AppHandle) -> Result<String, String> {
         items: ps.items.iter().cloned().collect(),
     };
     drop(ps);
-    let _ = app.emit("flint://paste-stack-updated", &snap);
+    let _ = app.emit("flinx://paste-stack-updated", &snap);
     Ok(format!("已出栈粘贴（剩余 {} 条）", snap.items.len()))
 }
 
@@ -1612,7 +1612,7 @@ fn start_timer_internal(app: &AppHandle, seconds: u64, label: String) -> ActiveT
     if let Ok(mut g) = state.active_timer.lock() {
         *g = Some(timer_state.clone());
     }
-    let _ = app.emit("flint://timer-updated", &Some(timer_state.clone()));
+    let _ = app.emit("flinx://timer-updated", &Some(timer_state.clone()));
 
     let app_clone = app.clone();
     std::thread::spawn(move || {
@@ -1624,14 +1624,14 @@ fn start_timer_internal(app: &AppHandle, seconds: u64, label: String) -> ActiveT
         if let Ok(mut g) = st.active_timer.lock() {
             *g = None;
         }
-        let _ = app_clone.emit("flint://timer-updated", &Option::<ActiveTimerState>::None);
+        let _ = app_clone.emit("flinx://timer-updated", &Option::<ActiveTimerState>::None);
         #[cfg(target_os = "macos")]
         {
             show_main_window(&app_clone, None);
-            let _ = app_clone.emit("flint://notice", format!("「{label}」时间到！"));
+            let _ = app_clone.emit("flinx://notice", format!("「{label}」时间到！"));
         }
         #[cfg(not(target_os = "macos"))]
-        show_windows_notification("Flint 倒计时结束", &format!("「{label}」时间到！"));
+        show_windows_notification("Flinx 倒计时结束", &format!("「{label}」时间到！"));
     });
 
     timer_state
@@ -1655,7 +1655,7 @@ fn cancel_countdown_timer(app: AppHandle, state: State<'_, AppState>) -> Result<
     if let Ok(mut g) = state.active_timer.lock() {
         *g = None;
     }
-    let _ = app.emit("flint://timer-updated", &Option::<ActiveTimerState>::None);
+    let _ = app.emit("flinx://timer-updated", &Option::<ActiveTimerState>::None);
     Ok(())
 }
 
@@ -1713,16 +1713,16 @@ fn handle_quick_switch_hotkey(app: &AppHandle) {
                         return;
                     }
                 }
-                // No Explorer window open -> open Flint in file search mode so user picks any folder!
+                // No Explorer window open -> open Flinx in file search mode so user picks any folder!
                 show_main_window(&app_clone, Some("launcher"));
                 if let Some(w) = app_clone.get_webview_window("main") {
-                    let _ = w.emit("flint://prefill-query", "f ");
+                    let _ = w.emit("flinx://prefill-query", "f ");
                 }
             });
             return;
         }
     }
-    // Not in a file dialog: open Flint launcher directly
+    // Not in a file dialog: open Flinx launcher directly
     show_main_window(app, Some("launcher"));
 }
 
@@ -1994,7 +1994,7 @@ fn launcher_query(
                 let kw = s.keyword.as_deref().unwrap_or("");
                 let m = smart_match(q, &s.title, &py_full, &py_init, kw).or_else(|| {
                     if s.body.to_lowercase().contains(&lower) {
-                        Some(flint_launcher::MatchResult {
+                        Some(flinx_launcher::MatchResult {
                             score: 260,
                             matched_indices: Vec::new(),
                         })
@@ -2466,7 +2466,7 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
-    flint_launcher::mac_open(&["-R"], &path).map_err(|e| e.to_string())?;
+    flinx_launcher::mac_open(&["-R"], &path).map_err(|e| e.to_string())?;
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         if let Some(parent) = Path::new(&path).parent() {
@@ -2483,16 +2483,16 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_clipboard = MenuItem::with_id(app, "open_clipboard", "剪贴板历史", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Flint", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Flinx", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[&open_launcher, &open_clipboard, &open_settings, &sep, &quit],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("flint-tray")
+    let mut builder = TrayIconBuilder::with_id("flinx-tray")
         .menu(&menu)
-        .tooltip("Flint")
+        .tooltip("Flinx")
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_launcher" => show_main_window(app, Some("launcher")),
@@ -2550,7 +2550,7 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
                             "paste_stack" => {
                                 if let Err(message) = pop_and_paste_stack_internal(app) {
                                 show_main_window(app, Some("clipboard"));
-                                let _ = app.emit("flint://notice", message);
+                                let _ = app.emit("flinx://notice", message);
                             }
                             }
                             _ => {}
@@ -2583,12 +2583,12 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let (data_dir, portable_mode) = resolve_data_dir(app)?;
-            let db_path = data_dir.join("flint.db");
+            let db_path = data_dir.join("flinx.db");
             let images_dir = data_dir.join("images");
             let file_cache_path = data_dir.join("file_index.cache");
             std::fs::create_dir_all(&images_dir)?;
 
-            let db = FlintDb::open(&db_path)?;
+            let db = FlinxDb::open(&db_path)?;
             let images_dir = Arc::new(ImageCache::new(images_dir));
             images_dir.collect(&db);
             let autostart = app.autolaunch().is_enabled().unwrap_or(false);
@@ -2754,5 +2754,5 @@ pub fn run() {
             reveal_in_explorer
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Flint");
+        .expect("error while running Flinx");
 }

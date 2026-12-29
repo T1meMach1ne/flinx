@@ -1,4 +1,4 @@
-# Flint
+# Flinx
 
 > **一点即燃** — 基于 **Rust + Tauri v2 + React 19 + Tailwind v4** 的极速 Windows 开发者桌面效率工具。
 
@@ -11,14 +11,14 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
 ## 实机效果预览
 
 ### 1. 启动器主页 & 原生应用图标 + 首字母高亮
-![Flint Launcher Apps](docs/screenshots/launcher-apps.png)
-![Flint Fuzzy Search](docs/screenshots/launcher-vsc.png)
+![Flinx Launcher Apps](docs/screenshots/launcher-apps.png)
+![Flinx Fuzzy Search](docs/screenshots/launcher-vsc.png)
 
 ### 2. 全盘 13 万+ 本地文件秒搜 & 右键 / `Ctrl+K` 动作菜单
-![Flint Local File Search & Context Menu](docs/screenshots/launcher-files-menu.png)
+![Flinx Local File Search & Context Menu](docs/screenshots/launcher-files-menu.png)
 
 ### 3. 设置中心（按键录制器 · 主题与透明度 · 全局文本展开 · E2EE WebDAV 同步）
-![Flint Settings](docs/screenshots/settings.png)
+![Flinx Settings](docs/screenshots/settings.png)
 
 ---
 
@@ -30,7 +30,7 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
   - **目录逐层钻取 & 文件原地轻量预览**：选中任意文件夹或项目按 `→` 原地钻取子目录（顶部可点击面包屑导航，`Alt+←` 返回上级）；按 `Ctrl+P` 展开右侧分栏，原地预览代码/文本（带行号与语言标签）、图片缩略图、文件夹内容或二进制文件信息。
   - 纯 Rust 离线拼音引擎：输入 `wx`/`weixin` 直达 **微信**，`vsc` 直达 **VS Code**，配合 SQLite Frecency 越用越准。
 - **Windows 深度联动**：
-  - **文件对话框路径直通（`Ctrl+G` Quick Switch）**：在任意软件弹出系统「打开/保存」对话框时，一键注入当前资源管理器路径，或在 Flint 中搜到目标目录按 `Enter` 直达。
+  - **文件对话框路径直通（`Ctrl+G` Quick Switch）**：在任意软件弹出系统「打开/保存」对话框时，一键注入当前资源管理器路径，或在 Flinx 中搜到目标目录按 `Enter` 直达。
   - **实时窗口秒切 & 轻量分屏（`w <关键词>`）**：秒切打开的窗口，支持 `Shift+Enter` 置顶（Always on Top）以及右键「左半屏 / 右半屏 / 居中 / 最大化 / 关闭窗口 / 结束进程」。
   - **系统指令 & 番茄钟倒计时**：锁屏、熄屏、清空回收站、切换 Windows 深浅色、刷新 DNS、音量/静音，以及 `pomodoro` / `timer 10m 喝水`（顶栏实时倒计时 + 到期系统通知）。
 - **零前缀开发者内联速查器、进程管理 & 带参脚本命令**：
@@ -48,7 +48,7 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
 ### 底座、端到端加密同步与双形态分发
 - **WebDAV AES-256-GCM 端到端加密 + 自动同步**：填写可选加密口令即可全程密文上传至坚果云 / Nextcloud，支持修改后 4 秒防抖自动后台同步及 JSON 备份导入/导出。
 - **窗口与外观**：默认 `960×640`，最小 `840×560`（小屏按可用工作区收限）。拖动顶栏移动窗口，拖动边缘或四角调整大小，点击右上角按钮最大化或还原。支持透明度、深浅色主题、全局按键录制与性能诊断。
-- **双形态分发**：支持标准 Windows NSIS 安装包（`Flint-v0.3.0-x64-setup.exe`）与绿色便携包（`Flint-v0.3.0-windows-portable.zip`）。
+- **双形态分发**：支持标准 Windows NSIS 安装包（`Flinx-v0.3.0-x64-setup.exe`）与绿色便携包（`Flinx-v0.3.0-windows-portable.zip`）。
 
 ---
 
@@ -75,11 +75,11 @@ macOS 源码适配待实机验证。参见 [Mac 构建、权限与验收](docs/m
 ## 项目结构
 
 ```text
-flint/
+flinx/
 ├── crates/
-│   ├── flint-db/          # SQLite WAL + FTS5 剪贴板、标签、片段、脚本、Frecency 与同步包
-│   ├── flint-clipboard/   # AI 脱敏引擎、12 种格式转换、全局文本展开 Hook 与 SendInput 粘贴
-│   └── flint-launcher/    # 拼音模糊搜索、全盘索引、窗口管理、对话框跳转、IDE/书签、Cron/JWT 换算
+│   ├── flinx-db/          # SQLite WAL + FTS5 剪贴板、标签、片段、脚本、Frecency 与同步包
+│   ├── flinx-clipboard/   # AI 脱敏引擎、12 种格式转换、全局文本展开 Hook 与 SendInput 粘贴
+│   └── flinx-launcher/    # 拼音模糊搜索、全盘索引、窗口管理、对话框跳转、IDE/书签、Cron/JWT 换算
 ├── src-tauri/             # Tauri v2 壳层、托盘、4 组动态热键、AES-256-GCM 同步与 IPC
 ├── src/                   # React 19 + TypeScript + Tailwind v4 液态玻璃命令面板
 ├── scripts/               # 离线 MUI2 NSIS 安装脚本与双形态一键打包脚本

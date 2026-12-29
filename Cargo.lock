@@ -1324,16 +1324,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "flint"
+name = "flinx"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "cc",
  "chrono",
- "flint-clipboard",
- "flint-db",
- "flint-launcher",
+ "flinx-clipboard",
+ "flinx-db",
+ "flinx-launcher",
  "hmac",
  "image",
  "libc",
@@ -1354,7 +1354,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "flint-clipboard"
+name = "flinx-clipboard"
 version = "0.1.0"
 dependencies = [
  "arboard",
@@ -1371,7 +1371,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "flint-db"
+name = "flinx-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -1381,7 +1381,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "flint-launcher"
+name = "flinx-launcher"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

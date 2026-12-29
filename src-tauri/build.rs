@@ -4,7 +4,7 @@ fn main() {
         cc::Build::new()
             .file("src/macos.m")
             .flag("-fobjc-arc")
-            .compile("flint_macos");
+            .compile("flinx_macos");
         for framework in ["AppKit", "CoreGraphics"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

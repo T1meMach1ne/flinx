@@ -630,10 +630,10 @@ mod tests {
         let mini = transform_text(&pretty, TransformAction::JsonMinify).unwrap();
         assert_eq!(mini, r#"{"a":1,"b":[2,3]}"#);
 
-        let b64 = transform_text("hello flint", TransformAction::Base64Encode).unwrap();
+        let b64 = transform_text("hello flinx", TransformAction::Base64Encode).unwrap();
         assert_eq!(
             transform_text(&b64, TransformAction::Base64Decode).unwrap(),
-            "hello flint"
+            "hello flinx"
         );
 
         let dt = transform_text("1700000000", TransformAction::TimestampToDate).unwrap();
@@ -651,7 +651,7 @@ mod tests {
             "hello 世界 & a=1"
         );
 
-        let hash = transform_text("flint", TransformAction::Sha256).unwrap();
+        let hash = transform_text("flinx", TransformAction::Sha256).unwrap();
         assert_eq!(hash.len(), 64);
 
         // Invalid custom regex must not panic
@@ -675,12 +675,12 @@ mod tests {
             ExpanderEntry {
                 id: 1,
                 keyword: "mail".to_string(),
-                body: "dev@flint.app".to_string(),
+                body: "dev@flinx.app".to_string(),
             },
             ExpanderEntry {
                 id: 2,
                 keyword: ";sig".to_string(),
-                body: "Best regards,\n{{cursor}} (Flint)".to_string(),
+                body: "Best regards,\n{{cursor}} (Flinx)".to_string(),
             },
         ];
 
@@ -699,7 +699,7 @@ mod tests {
 
         // Cursor marker & UUID expansion calculation
         let (expanded, left_steps) = expand_with_cursor(&matched2.body, None);
-        assert_eq!(expanded, "Best regards,\n (Flint)");
+        assert_eq!(expanded, "Best regards,\n (Flinx)");
         assert_eq!(left_steps, 8);
 
         let (uuid_out, uuid_steps) = expand_with_cursor("id={{uuid}}", None);

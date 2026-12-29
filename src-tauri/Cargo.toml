@@ -1,13 +1,13 @@
 [package]
-name = "flint"
+name = "flinx"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Flint - Ultra-fast Rust + Tauri v2 developer productivity utility"
+description = "Flinx - Ultra-fast Rust + Tauri v2 developer productivity utility"
 
 [lib]
-name = "flint_lib"
+name = "flinx_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -32,9 +32,9 @@ rfd.workspace = true
 reqwest.workspace = true
 base64.workspace = true
 image.workspace = true
-flint-db = { path = "../crates/flint-db" }
-flint-clipboard = { path = "../crates/flint-clipboard" }
-flint-launcher = { path = "../crates/flint-launcher" }
+flinx-db = { path = "../crates/flinx-db" }
+flinx-clipboard = { path = "../crates/flinx-clipboard" }
+flinx-launcher = { path = "../crates/flinx-launcher" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

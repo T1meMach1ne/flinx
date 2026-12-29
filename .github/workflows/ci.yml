@@ -1,4 +1,4 @@
-name: Flint CI & Release
+name: Flinx CI & Release
 
 on:
   push:
@@ -53,10 +53,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v6
         with:
-          name: Flint-windows-x64
+          name: Flinx-windows-x64
           path: |
-            target/release/bundle/nsis/Flint-*-x64-setup.exe
-            target/release/Flint-*-windows-portable.zip
+            target/release/bundle/nsis/Flinx-*-x64-setup.exe
+            target/release/Flinx-*-windows-portable.zip
           if-no-files-found: error
 
   macos:
@@ -87,7 +87,7 @@ jobs:
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Flint-macos-arm64
+          name: Flinx-macos-arm64
           path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
@@ -102,7 +102,7 @@ jobs:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v7
         with:
-          pattern: Flint-*
+          pattern: Flinx-*
           path: release-artifacts
           merge-multiple: true
       - name: Publish GitHub Release
@@ -117,6 +117,6 @@ jobs:
           else
             gh release create "${{ github.ref_name }}" "${files[@]}" \
               --repo "${{ github.repository }}" \
-              --title "Flint ${{ github.ref_name }}" \
+              --title "Flinx ${{ github.ref_name }}" \
               --generate-notes
           fi

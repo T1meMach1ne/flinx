@@ -30,7 +30,7 @@ impl Default for ExpanderConfig {
             enabled: true,
             prefix: ";".to_string(),
             ignored_apps: vec![
-                "flint.exe".to_string(),
+                "flinx.exe".to_string(),
                 "1password.exe".to_string(),
                 "bitwarden.exe".to_string(),
                 "keepass.exe".to_string(),
@@ -256,10 +256,10 @@ mod win_hook {
                                             let ig_hash = Arc::clone(&g.ignore_hash);
                                             let cb = Arc::clone(&g.on_expanded);
                                             std::thread::spawn(move || {
-                                                // Skip Flint itself and password managers
+                                                // Skip Flinx itself and password managers
                                                 if let Some(fg) = get_foreground_app_name() {
                                                     let lower = fg.to_lowercase();
-                                                    if lower == "flint.exe"
+                                                    if lower == "flinx.exe"
                                                         || ignored
                                                             .iter()
                                                             .any(|ig| ig.to_lowercase() == lower)

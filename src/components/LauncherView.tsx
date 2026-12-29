@@ -60,7 +60,7 @@ import type {
   Snippet,
   SystemCommandEntry,
   WindowEntry,
-} from "../types/flint";
+} from "../types/flinx";
 
 interface LauncherViewProps {
   query: string;
@@ -1037,7 +1037,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           if (item.data.is_dir) {
             actions.push({
               id: "drill",
-              label: "在 Flint 内浏览此目录",
+              label: "在 Flinx 内浏览此目录",
               shortcut: "→",
               icon: FolderInput,
               run: () => {
@@ -1115,7 +1115,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             },
             {
               id: "drill",
-              label: "在 Flint 内浏览文件",
+              label: "在 Flinx 内浏览文件",
               icon: FolderInput,
               run: () => onSetQuery(directoryQuery(item.data.path)),
             },
@@ -1223,7 +1223,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             },
             {
               id: "drill",
-              label: "在 Flint 内浏览文件",
+              label: "在 Flinx 内浏览文件",
               icon: FolderInput,
               run: () => onSetQuery(directoryQuery(item.data.path)),
             },
@@ -1958,14 +1958,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                           "脚本输出"
                         )
                       }
-                      className="flint-pressable rounded bg-white/10 px-2 py-0.5 text-xs text-zinc-200 hover:bg-white/15"
+                      className="flinx-pressable rounded bg-white/10 px-2 py-0.5 text-xs text-zinc-200 hover:bg-white/15"
                     >
                       复制输出
                     </button>
                   )}
                   <button
                     onClick={() => setScriptOutput(null)}
-                    className="flint-pressable rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
+                    className="flinx-pressable rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
                   >
                     关闭
                   </button>
@@ -1993,7 +1993,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   if (up) onSetQuery(up);
                 }}
                 title={isMac ? "返回上级目录 (⌥+←)" : "返回上级目录 (Alt+←)"}
-                className="flint-pressable mr-1 flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+                className="flinx-pressable mr-1 flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-zinc-300 hover:bg-white/10 hover:text-amber-200"
               >
                 <ArrowUp className="h-3 w-3" /> 上级
               </button>
@@ -2004,7 +2004,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 <button
                   type="button"
                   onClick={() => onSetQuery(c.target)}
-                  className={`flint-pressable rounded px-1.5 py-0.5 font-mono transition ${
+                  className={`flinx-pressable rounded px-1.5 py-0.5 font-mono transition ${
                     i === pathBreadcrumbs.length - 1
                       ? "bg-amber-500/15 font-medium text-amber-200"
                       : "text-zinc-400 hover:bg-white/8 hover:text-zinc-100"
@@ -2021,7 +2021,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
       {/* Main Split Area: Unified Command List + Optional Quick Preview Side Pane */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="flint-scroll-mask min-w-0 flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
+      <div className="flinx-scroll-mask min-w-0 flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-xs text-zinc-500">
             <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
@@ -2037,7 +2037,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="flint-section-label px-2 pb-1 pt-1.5 text-zinc-500">
+                    <div className="flinx-section-label px-2 pb-1 pt-1.5 text-zinc-500">
                       {item.section}
                     </div>
                   )}
@@ -2047,7 +2047,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     }}
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => executeItem(item, false)}
-                    className={`flint-pressable flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
+                    className={`flinx-pressable flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
                       isSelected
                         ? "border-emerald-400/45 bg-gradient-to-r from-emerald-500/18 via-emerald-500/8 to-transparent"
                         : "border-white/8 bg-white/[0.03]"
@@ -2059,14 +2059,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       </div>
                       <div>
                         <div className="text-xs font-medium text-emerald-300">
-                          {isMac ? "倒计时到期时显示 Flint 提醒" : "后台倒计时提醒（到期弹出 Windows 通知）"}
+                          {isMac ? "倒计时到期时显示 Flinx 提醒" : "后台倒计时提醒（到期弹出 Windows 通知）"}
                         </div>
                         <div className="text-[17px] font-semibold text-zinc-50">
                           {item.data.display} · {item.data.label}
                         </div>
                       </div>
                     </div>
-                    <kbd className="flint-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200">
+                    <kbd className="flinx-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200">
                       ↵ 开始计时
                     </kbd>
                   </div>
@@ -2080,7 +2080,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="flint-section-label px-2 pb-1 pt-1.5 text-zinc-500">
+                    <div className="flinx-section-label px-2 pb-1 pt-1.5 text-zinc-500">
                       {item.section}
                     </div>
                   )}
@@ -2095,7 +2095,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       setSelectedIdx(idx);
                       openContextMenu(item, e.clientX, e.clientY);
                     }}
-                    className={`flint-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
+                    className={`flinx-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
                       isSelected
                         ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/8 to-transparent shadow-[0_8px_32px_-12px_rgba(245,158,11,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]"
                         : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
@@ -2121,7 +2121,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                             {item.data.value}
                           </pre>
                         ) : (
-                          <div className="flint-hero-value mt-0.5 truncate font-mono text-[22px] font-semibold text-zinc-50">
+                          <div className="flinx-hero-value mt-0.5 truncate font-mono text-[22px] font-semibold text-zinc-50">
                             {item.data.value}
                           </div>
                         )}
@@ -2132,7 +2132,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         )}
                       </div>
                     </div>
-                    <kbd className="flint-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-xs font-medium text-amber-200">
+                    <kbd className="flinx-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-xs font-medium text-amber-200">
                       <CornerDownLeft className="h-3.5 w-3.5" /> 复制
                     </kbd>
                   </div>
@@ -2143,7 +2143,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             return (
               <div key={item.id}>
                 {showHeader && (
-                  <div className="flint-section-label px-2.5 pb-1 pt-3 first:pt-1 text-zinc-500">
+                  <div className="flinx-section-label px-2.5 pb-1 pt-3 first:pt-1 text-zinc-500">
                     {item.section}
                   </div>
                 )}
@@ -2158,7 +2158,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     setSelectedIdx(idx);
                     openContextMenu(item, e.clientX, e.clientY);
                   }}
-                  className="flint-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
+                  className="flinx-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
                 >
                   {isSelected && (
                     <motion.div
@@ -2543,7 +2543,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
                     {idx < 9 && item.kind !== "port" && item.kind !== "process" && (
                       <span
-                        className={`flint-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
+                        className={`flinx-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
                           isSelected
                             ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/25"
                             : "bg-white/5 text-zinc-500"
@@ -2622,7 +2622,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                         type="button"
                         onClick={() => copyValue(previewData.text_content!, "预览内容")}
                         title="复制预览文本"
-                        className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                        className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
@@ -2631,7 +2631,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                       type="button"
                       onClick={() => setPreviewOpen(false)}
                       title={`关闭预览 (${primary}+P)`}
-                      className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                      className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -2700,7 +2700,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                                 }).catch((e) => onNotify(String(e)));
                               }
                             }}
-                            className="flint-pressable flex items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-300 hover:bg-white/8 hover:text-zinc-100"
+                            className="flinx-pressable flex items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-300 hover:bg-white/8 hover:text-zinc-100"
                           >
                             {isSubDir ? (
                               <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
@@ -2740,7 +2740,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     type="button"
                     onClick={() => setPreviewOpen(false)}
                     title={`关闭预览 (${primary}+P)`}
-                    className="flint-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                    className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -2768,7 +2768,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
             onClick={(e) => e.stopPropagation()}
-            className="flint-glass-popover fixed z-50 w-[244px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl p-1.5"
+            className="flinx-glass-popover fixed z-50 w-[244px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl p-1.5"
           >
             {menuActions.map((act, idx) => {
               const Icon = act.icon;
@@ -2783,7 +2783,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     setMenuState(null);
                     act.run();
                   }}
-                  className={`flint-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                  className={`flinx-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
                     active
                       ? act.danger
                         ? "bg-red-500/20 text-red-200"
@@ -2825,7 +2825,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               e.stopPropagation();
               if (activeItem) openContextMenu(activeItem);
             }}
-            className="flint-pressable rounded-md bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            className="flinx-pressable rounded-md bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
           >
             右键 / {primary}+K 更多操作
           </button>
@@ -2835,7 +2835,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 e.stopPropagation();
                 setPreviewOpen((v) => !v);
               }}
-              className={`flint-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] ${
+              className={`flinx-pressable flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] ${
                 previewOpen
                   ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
                   : "bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-amber-200"

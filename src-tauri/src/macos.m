@@ -4,7 +4,7 @@
 #include <unistd.h>
 
 // Only return caller-owned data across the Rust boundary.
-int flint_frontmost(char *bundle, size_t capacity) {
+int flinx_frontmost(char *bundle, size_t capacity) {
     @autoreleasepool {
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!app || app.processIdentifier <= 0) return 0;
@@ -14,22 +14,22 @@ int flint_frontmost(char *bundle, size_t capacity) {
     }
 }
 
-long flint_clipboard_change(void) {
+long flinx_clipboard_change(void) {
     @autoreleasepool {
         return NSPasteboard.generalPasteboard.changeCount;
     }
 }
 
-int flint_can_post(void) {
+int flinx_can_post(void) {
     return CGPreflightPostEventAccess();
 }
 
-int flint_paste(int pid, long change) {
-    if (pid <= 0 || pid == getpid() || !flint_can_post()) return 0;
+int flinx_paste(int pid, long change) {
+    if (pid <= 0 || pid == getpid() || !flinx_can_post()) return 0;
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
-    int ready = down && up && flint_frontmost(NULL, 0) == pid &&
-                flint_clipboard_change() == change;
+    int ready = down && up && flinx_frontmost(NULL, 0) == pid &&
+                flinx_clipboard_change() == change;
     if (ready) {
         CGEventSetFlags(down, kCGEventFlagMaskCommand);
         CGEventSetFlags(up, kCGEventFlagMaskCommand);

@@ -13,11 +13,11 @@ rustup target list --installed | grep -Fx "$target" || {
 }
 export MACOSX_DEPLOYMENT_TARGET="$(node -p "require('./src-tauri/tauri.macos.conf.json').bundle.macOS.minimumSystemVersion")"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-marker="$(mktemp -t flint-build)"
+marker="$(mktemp -t flinx-build)"
 trap 'rm -f "$marker"' EXIT
 pnpm tauri build --target "$target" --bundles app,dmg -- --locked
 bundle="$CARGO_TARGET_DIR/$target/release/bundle"
-app="$bundle/macos/Flint.app"
+app="$bundle/macos/Flinx.app"
 exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
 [[ -x "$exe" && "$exe" -nt "$marker" ]] || { echo "Missing or stale executable" >&2; exit 1; }
 xcrun lipo "$exe" -verify_arch "$arch"

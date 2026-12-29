@@ -1,4 +1,4 @@
-export type FlintMode = "launcher" | "clipboard" | "settings";
+export type FlinxMode = "launcher" | "clipboard" | "settings";
 
 export interface DbStats {
   clipboard_count: number;
@@ -99,7 +99,7 @@ export interface WebDavPullResponse {
   remote_exported_at: number;
 }
 
-export interface FlintSettings {
+export interface FlinxSettings {
   max_history: number;
   ignored_apps: string[];
   workspace_roots: string[];
@@ -117,7 +117,7 @@ export interface FlintSettings {
 }
 
 export interface SaveSettingsResponse {
-  settings: FlintSettings;
+  settings: FlinxSettings;
   shortcut_conflicts: string[];
 }
 

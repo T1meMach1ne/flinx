@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Flint Windows Release Builder (Dual Artifact: Offline NSIS Setup EXE + Portable ZIP)
+    Flinx Windows Release Builder (Dual Artifact: Offline NSIS Setup EXE + Portable ZIP)
     Uses domestic GitHub mirror once to cache NSIS 3.13 locally, then compiles MUI2 installer completely offline.
 #>
 param(
@@ -15,34 +15,34 @@ Set-Location $RepoRoot
 
 $Pkg = Get-Content (Join-Path $RepoRoot "package.json") -Raw | ConvertFrom-Json
 $Version = $Pkg.version
-Write-Host "=== Building Flint v$Version ===" -ForegroundColor Cyan
+Write-Host "=== Building Flinx v$Version ===" -ForegroundColor Cyan
 
-# 1. Stop any running flint.exe so linker doesn't hit Windows os error 5 lock
-Get-Process -Name flint -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# 1. Stop any running flinx.exe so linker doesn't hit Windows os error 5 lock
+Get-Process -Name flinx -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 600
 
-# 2. Build clean production flint.exe via Tauri CLI (--no-bundle embeds dist via custom-protocol)
+# 2. Build clean production flinx.exe via Tauri CLI (--no-bundle embeds dist via custom-protocol)
 if (-not $SkipBuild) {
     Write-Host "Running pnpm tauri build --no-bundle ..." -ForegroundColor Cyan
     pnpm tauri build --no-bundle
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$ExePath = Join-Path $RepoRoot "target\release\flint.exe"
+$ExePath = Join-Path $RepoRoot "target\release\flinx.exe"
 if (-not (Test-Path $ExePath)) {
     throw "Missing built binary: $ExePath"
 }
 
 # 3. Package Portable ZIP
-$StageDir = Join-Path $env:TEMP "flint-v$Version-stage"
+$StageDir = Join-Path $env:TEMP "flinx-v$Version-stage"
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Path $StageDir | Out-Null
-Copy-Item $ExePath (Join-Path $StageDir "flint.exe")
+Copy-Item $ExePath (Join-Path $StageDir "flinx.exe")
 Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $StageDir "README.md")
 Copy-Item (Join-Path $RepoRoot "CHANGELOG.md") (Join-Path $StageDir "CHANGELOG.md")
 New-Item -ItemType File -Path (Join-Path $StageDir "portable") | Out-Null
 
-$ZipPath = Join-Path $RepoRoot "target\release\Flint-v$Version-windows-portable.zip"
+$ZipPath = Join-Path $RepoRoot "target\release\Flinx-v$Version-windows-portable.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
 Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
@@ -59,9 +59,9 @@ if (-not $SkipNsis) {
         } else {
             Write-Host "Caching NSIS 3.13 via mirror into $NsisDir ..."
             New-Item -ItemType Directory -Path $NsisDir -Force | Out-Null
-            $tmpNsis = Join-Path $env:TEMP "flint-nsis-3.13.zip"
+            $tmpNsis = Join-Path $env:TEMP "flinx-nsis-3.13.zip"
             Invoke-WebRequest -Uri "${MirrorPrefix}https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip" -OutFile $tmpNsis -TimeoutSec 60 -UseBasicParsing
-            $tmpExt = Join-Path $env:TEMP "flint-nsis-ext"
+            $tmpExt = Join-Path $env:TEMP "flinx-nsis-ext"
             if (Test-Path $tmpExt) { Remove-Item -Recurse -Force $tmpExt }
             Expand-Archive -Path $tmpNsis -DestinationPath $tmpExt -Force
             $inner = Get-ChildItem -Path $tmpExt -Directory | Select-Object -First 1
@@ -77,8 +77,8 @@ if (-not $SkipNsis) {
     if (Test-Path $MakeNsis) {
         $BundleDir = Join-Path $RepoRoot "target\release\bundle\nsis"
         New-Item -ItemType Directory -Path $BundleDir -Force | Out-Null
-        $NsisOutFile = Join-Path $BundleDir "Flint-v$Version-x64-setup.exe"
-        $NsiScript = Join-Path $RepoRoot "scripts\flint-installer.nsi"
+        $NsisOutFile = Join-Path $BundleDir "Flinx-v$Version-x64-setup.exe"
+        $NsiScript = Join-Path $RepoRoot "scripts\flinx-installer.nsi"
         Write-Host "Compiling offline NSIS installer: $NsisOutFile ..." -ForegroundColor Cyan
         & $MakeNsis /INPUTCHARSET UTF8 "/DPRODUCT_VERSION=$Version" "/DEXE_SOURCE=$ExePath" "/DOUT_FILE=$NsisOutFile" $NsiScript
         if ($LASTEXITCODE -ne 0) {

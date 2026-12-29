@@ -804,7 +804,7 @@ pub fn list_listening_ports(filter: Option<&str>) -> Result<Vec<PortInfo>, Launc
 
 pub fn kill_process_by_pid(pid: u32) -> Result<String, LauncherError> {
     if pid == 0 || pid == std::process::id() {
-        return Err(LauncherError::Process("拒绝终止系统或 Flint 自身进程".to_string()));
+        return Err(LauncherError::Process("拒绝终止系统或 Flinx 自身进程".to_string()));
     }
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -2032,7 +2032,7 @@ impl FileIndex {
                     all_match = false;
                 }
             } else {
-                // Multi-token search (e.g. "flint cargo" or "2026 pdf")
+                // Multi-token search (e.g. "flinx cargo" or "2026 pdf")
                 for tok in &tokens {
                     if item.lower_name.contains(tok) {
                         score += 360;
@@ -2728,8 +2728,8 @@ mod tests {
 
     #[test]
     fn expands_snippet_variables() {
-        let out = expand_snippet_template("Hi {{clipboard}} {{uuid}}", Some("Flint"));
-        assert!(out.starts_with("Hi Flint "));
+        let out = expand_snippet_template("Hi {{clipboard}} {{uuid}}", Some("Flinx"));
+        assert!(out.starts_with("Hi Flinx "));
         assert!(!out.contains("{{uuid}}"));
     }
 
@@ -2753,8 +2753,8 @@ mod tests {
         let m_jsq = smart_match("jsq", "计算器", &py_jsq, &init_jsq, "calc").unwrap();
         assert!(m_jsq.score >= 1000);
 
-        let exact = fuzzy_score("flint", "Flint").unwrap();
-        let prefix = fuzzy_score("flint", "Flint Desktop").unwrap();
+        let exact = fuzzy_score("flinx", "Flinx").unwrap();
+        let prefix = fuzzy_score("flinx", "Flinx Desktop").unwrap();
         let initials = fuzzy_score("vsc", "Visual Studio Code").unwrap();
         let word = fuzzy_score("code", "Visual Studio Code").unwrap();
         let sub = fuzzy_score("code", "Encoder Tool").unwrap();
@@ -2787,16 +2787,16 @@ mod tests {
 
         // Incremental FileIndex upsert/remove + snapshot persistence roundtrip
         let idx = FileIndex::new();
-        let p = PathBuf::from(r"D:\Temp\flint_live_watch_test.md");
+        let p = PathBuf::from(r"D:\Temp\flinx_live_watch_test.md");
         idx.upsert_path(&p);
         assert_eq!(idx.len(), 1);
-        assert_eq!(idx.search("flint_live_watch", 5).len(), 1);
+        assert_eq!(idx.search("flinx_live_watch", 5).len(), 1);
 
-        let snap = std::env::temp_dir().join(format!("flint_snap_{}.cache", std::process::id()));
+        let snap = std::env::temp_dir().join(format!("flinx_snap_{}.cache", std::process::id()));
         idx.save_snapshot(&snap);
         let idx2 = FileIndex::new();
         assert_eq!(idx2.load_snapshot(&snap), 1);
-        assert_eq!(idx2.search("flint_live_watch", 5).len(), 1);
+        assert_eq!(idx2.search("flinx_live_watch", 5).len(), 1);
         let _ = std::fs::remove_file(&snap);
 
         idx.remove_path(&p);
@@ -2804,11 +2804,11 @@ mod tests {
 
         // Script command execution
         #[cfg(not(windows))]
-        let run = run_script_command("sh", "printf flint-ok", None).expect("run sh");
+        let run = run_script_command("sh", "printf flinx-ok", None).expect("run sh");
         #[cfg(windows)]
-        let run = run_script_command("powershell", "Write-Output 'flint-ok'", None).expect("run ps");
+        let run = run_script_command("powershell", "Write-Output 'flinx-ok'", None).expect("run ps");
         assert_eq!(run.exit_code, 0);
-        assert_eq!(run.stdout, "flint-ok");
+        assert_eq!(run.stdout, "flinx-ok");
     }
 
     #[test]
@@ -2842,10 +2842,10 @@ mod tests {
         assert_eq!(temp_res[0].value, "32 °F");
 
         // 4. Local JWT decoding
-        let sample_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkZsaW50IiwiZXhwIjoxOTk5OTk5OTk5fQ.sig1234567890";
+        let sample_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkZsaW54IiwiZXhwIjoxOTk5OTk5OTk5fQ.sig1234567890";
         let jwt_res = evaluate_smart_converters(sample_jwt);
         assert_eq!(jwt_res.len(), 1);
-        assert!(jwt_res[0].value.contains("\"name\": \"Flint\""));
+        assert!(jwt_res[0].value.contains("\"name\": \"Flinx\""));
         assert!(jwt_res[0].subtitle.as_deref().unwrap().contains("alg=HS256"));
 
         // 5. Parameterized script substitution
@@ -2882,8 +2882,8 @@ mod tests {
         // 7. File URI parser for VS Code / Cursor
         #[cfg(windows)]
         {
-            let p = sources::parse_file_uri_to_path("file:///d%3A/JavaProject/flint").unwrap();
-            assert_eq!(p, r"D:\JavaProject\flint");
+            let p = sources::parse_file_uri_to_path("file:///d%3A/JavaProject/flinx").unwrap();
+            assert_eq!(p, r"D:\JavaProject\flinx");
         }
     }
 
@@ -2897,7 +2897,7 @@ mod tests {
         assert!(procs.iter().all(|p| p.pid != self_pid && p.pid != 0));
 
         // File & directory preview (text, truncation, binary, dir)
-        let dir = std::env::temp_dir().join(format!("flint_preview_{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("flinx_preview_{}", Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
 
         let rs_file = dir.join("main.rs");

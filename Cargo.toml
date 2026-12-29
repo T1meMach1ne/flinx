@@ -2,15 +2,15 @@
 resolver = "2"
 members = [
     "src-tauri",
-    "crates/flint-db",
-    "crates/flint-clipboard",
-    "crates/flint-launcher",
+    "crates/flinx-db",
+    "crates/flinx-clipboard",
+    "crates/flinx-launcher",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["Flint Contributors"]
+authors = ["Flinx Contributors"]
 license = "MIT"
 
 [workspace.dependencies]
