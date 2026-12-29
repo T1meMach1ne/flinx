@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
+  ArrowUpCircle,
   ClipboardList,
   Flame,
   Layers,
@@ -23,6 +24,7 @@ import type {
   ActiveTimerState,
   AppStatus,
   FlinxMode,
+  UpdateCheckResult,
 } from "./types/flinx";
 
 const MODES: { id: FlinxMode; label: string; shortcut: string; icon: typeof Terminal }[] = [
@@ -61,6 +63,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [activeTimer, setActiveTimer] = useState<ActiveTimerState | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateCheckSeq, setUpdateCheckSeq] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -97,8 +101,29 @@ export default function App() {
     refreshStatus();
 
     const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (inTauri) {
+      invoke<UpdateCheckResult | null>("get_cached_update")
+        .then((cached) => {
+          if (cached?.has_update) setAvailableUpdate(cached);
+        })
+        .catch(() => {});
+    }
     const unlistenNotice = inTauri
       ? listen<string>("flinx://notice", ({ payload }) => notify(payload))
+      : Promise.resolve(() => {});
+    const unlistenUpdateAvailable = inTauri
+      ? listen<UpdateCheckResult>("flinx://update-available", ({ payload }) => {
+          if (payload?.has_update) {
+            setAvailableUpdate(payload);
+            notify(`发现新版本 Flinx v${payload.latest_version}，前往设置更新`);
+          }
+        })
+      : Promise.resolve(() => {});
+    const unlistenTriggerUpdate = inTauri
+      ? listen("flinx://trigger-update-check", () => {
+          setMode("settings");
+          setUpdateCheckSeq((n) => n + 1);
+        })
       : Promise.resolve(() => {});
     const unlistenMode = inTauri
       ? listen<string>("flinx://switch-mode", (event) => {
@@ -184,6 +209,8 @@ export default function App() {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
       unlistenNotice.then((fn) => fn());
+      unlistenUpdateAvailable.then((fn) => fn());
+      unlistenTriggerUpdate.then((fn) => fn());
       unlistenMode.then((fn) => fn());
       unlistenPrefill.then((fn) => fn());
       unlistenClip.then((fn) => fn());
@@ -339,6 +366,12 @@ export default function App() {
                     )}
                     <Icon className="relative z-10 h-3.5 w-3.5" />
                     <span className="relative z-10">{m.label}</span>
+                    {m.id === "settings" && availableUpdate?.has_update && (
+                      <span
+                        title={`发现新版本 v${availableUpdate.latest_version}`}
+                        className="relative z-10 h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+                      />
+                    )}
                     <span className="relative z-10 hidden max-w-24 truncate font-mono text-xs opacity-75 min-[940px]:inline">
                       {m.shortcut}
                     </span>
@@ -364,6 +397,17 @@ export default function App() {
                     <X className="h-3 w-3" />
                   </button>
                 </div>
+              )}
+
+              {availableUpdate?.has_update && mode !== "settings" && (
+                <button
+                  onClick={() => setMode("settings")}
+                  title={`发现新版本 v${availableUpdate.latest_version}，点击查看更新`}
+                  className="flinx-pressable flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/18 px-2.5 py-0.5 text-xs font-medium text-amber-200 hover:bg-amber-500/28"
+                >
+                  <ArrowUpCircle className="h-3 w-3 text-amber-300" />
+                  <span>v{availableUpdate.latest_version}</span>
+                </button>
               )}
 
               {(status?.paste_stack_count ?? 0) > 0 && (
@@ -430,6 +474,9 @@ export default function App() {
               status={status}
               onNotify={notify}
               onRefreshStatus={refreshStatus}
+              availableUpdate={availableUpdate}
+              onUpdateResult={(res) => setAvailableUpdate(res?.has_update ? res : null)}
+              updateCheckTrigger={updateCheckSeq}
             />
             <AnimatePresence mode="wait" initial={false}>
               {mode !== "settings" && (

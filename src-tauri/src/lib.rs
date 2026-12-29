@@ -2,6 +2,7 @@ mod crypto_sync;
 mod image_cache;
 #[cfg(target_os = "macos")]
 mod macos;
+mod updater;
 #[cfg(not(target_os = "macos"))]
 use flinx_clipboard::{get_foreground_app_name, simulate_paste};
 use image_cache::{inspect_image, ImageCache, ImageMetadata};
@@ -40,7 +41,7 @@ use flinx_launcher::show_windows_notification;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -132,6 +133,10 @@ pub struct FlinxSettings {
     pub text_expander_prefix: String,
     #[serde(default = "default_panel_opacity")]
     pub panel_opacity: u8,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub update_mirror: String,
 }
 
 fn default_theme() -> String {
@@ -181,6 +186,8 @@ impl Default for FlinxSettings {
             text_expander_enabled: true,
             text_expander_prefix: default_expander_prefix(),
             panel_opacity: default_panel_opacity(),
+            auto_check_updates: true,
+            update_mirror: String::new(),
         }
     }
 }
@@ -232,6 +239,8 @@ struct AppState {
     timer_seq: Arc<AtomicU64>,
     expander_config: Arc<RwLock<ExpanderConfig>>,
     auto_sync_seq: Arc<AtomicU64>,
+    latest_update: Mutex<Option<updater::UpdateCheckResult>>,
+    update_installing: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -376,6 +385,12 @@ fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> 
         }
         if let Some(v) = all.get("panel_opacity").and_then(|s| s.parse::<u8>().ok()) {
             cfg.panel_opacity = v.clamp(70, 100);
+        }
+        if let Some(v) = all.get("auto_check_updates") {
+            cfg.auto_check_updates = v == "1" || v == "true";
+        }
+        if let Some(v) = all.get("update_mirror") {
+            cfg.update_mirror = updater::sanitize_mirror_prefix(v);
         }
     }
     cfg
@@ -895,6 +910,7 @@ fn save_settings(
     } else {
         next.text_expander_prefix = next.text_expander_prefix.trim().to_string();
     }
+    next.update_mirror = updater::sanitize_mirror_prefix(&next.update_mirror);
 
     let autostart = app.autolaunch();
     if next.autostart != autostart.is_enabled().map_err(|e| e.to_string())? {
@@ -948,6 +964,13 @@ fn save_settings(
         db.set_setting("text_expander_prefix", &next.text_expander_prefix)
             .map_err(|e| e.to_string())?;
         db.set_setting("panel_opacity", &next.panel_opacity.to_string())
+            .map_err(|e| e.to_string())?;
+        db.set_setting(
+            "auto_check_updates",
+            if next.auto_check_updates { "1" } else { "0" },
+        )
+        .map_err(|e| e.to_string())?;
+        db.set_setting("update_mirror", &next.update_mirror)
             .map_err(|e| e.to_string())?;
         *current = next.clone();
     }
@@ -2476,18 +2499,93 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---- Auto-Update Commands ----
+
+#[tauri::command]
+async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mirror_override: Option<String>,
+) -> Result<updater::UpdateCheckResult, String> {
+    let mirror = match mirror_override {
+        Some(raw) => updater::sanitize_mirror_prefix(&raw),
+        None => state
+            .settings
+            .lock()
+            .map(|s| s.update_mirror.clone())
+            .unwrap_or_default(),
+    };
+    let result = updater::check_for_updates(state.portable_mode, &mirror).await?;
+    if let Ok(mut guard) = state.latest_update.lock() {
+        *guard = Some(result.clone());
+    }
+    if result.has_update {
+        let _ = app.emit("flinx://update-available", &result);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn get_cached_update(
+    state: State<'_, AppState>,
+) -> Result<Option<updater::UpdateCheckResult>, String> {
+    state
+        .latest_update
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset: updater::UpdateAssetInfo,
+    mirror_override: Option<String>,
+) -> Result<updater::UpdateInstallResult, String> {
+    if state
+        .update_installing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("已有更新正在下载或安装中，请稍候".to_string());
+    }
+
+    let mirror = match mirror_override {
+        Some(raw) => updater::sanitize_mirror_prefix(&raw),
+        None => state
+            .settings
+            .lock()
+            .map(|s| s.update_mirror.clone())
+            .unwrap_or_default(),
+    };
+
+    let result =
+        updater::download_and_install_update(&app, &asset, state.portable_mode, &mirror).await;
+    state.update_installing.store(false, Ordering::SeqCst);
+    result
+}
+
 // ---- Tray & Global Shortcuts ----
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_launcher = MenuItem::with_id(app, "open_launcher", "打开主面板", true, None::<&str>)?;
     let open_clipboard = MenuItem::with_id(app, "open_clipboard", "剪贴板历史", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(app, "check_updates", "检查更新", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Flinx", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
-        &[&open_launcher, &open_clipboard, &open_settings, &sep, &quit],
+        &[
+            &open_launcher,
+            &open_clipboard,
+            &open_settings,
+            &check_updates,
+            &sep,
+            &quit,
+        ],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("flinx-tray")
@@ -2498,6 +2596,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "open_launcher" => show_main_window(app, Some("launcher")),
             "open_clipboard" => show_main_window(app, Some("clipboard")),
             "open_settings" => show_main_window(app, Some("settings")),
+            "check_updates" => {
+                show_main_window(app, Some("settings"));
+                let _ = app.emit("flinx://trigger-update-check", ());
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -2636,6 +2738,33 @@ pub fn run() {
                 timer_seq: Arc::new(AtomicU64::new(0)),
                 expander_config: Arc::clone(&expander_config),
                 auto_sync_seq: Arc::new(AtomicU64::new(0)),
+                latest_update: Mutex::new(None),
+                update_installing: AtomicBool::new(false),
+            });
+
+            // Background silent update check (non-blocking, delayed 5s after startup)
+            let app_for_update = app.handle().clone();
+            let settings_for_update = Arc::clone(&settings_arc);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                let (enabled, mirror) = settings_for_update
+                    .lock()
+                    .map(|s| (s.auto_check_updates, s.update_mirror.clone()))
+                    .unwrap_or((false, String::new()));
+                if !enabled {
+                    return;
+                }
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(result) = updater::check_for_updates(portable_mode, &mirror).await {
+                        let st = app_for_update.state::<AppState>();
+                        if let Ok(mut guard) = st.latest_update.lock() {
+                            *guard = Some(result.clone());
+                        }
+                        if result.has_update {
+                            let _ = app_for_update.emit("flinx://update-available", &result);
+                        }
+                    }
+                });
             });
 
             spawn_clipboard_watcher(
@@ -2751,7 +2880,10 @@ pub fn run() {
             execute_script,
             inspect_clipboard_image,
             preview_local_file,
-            reveal_in_explorer
+            reveal_in_explorer,
+            check_for_updates,
+            get_cached_update,
+            download_and_install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Flinx");

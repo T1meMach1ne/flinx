@@ -99,6 +99,40 @@ export interface WebDavPullResponse {
   remote_exported_at: number;
 }
 
+export interface UpdateAssetInfo {
+  name: string;
+  url: string;
+  sha256?: string | null;
+  size?: number | null;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  tag: string;
+  published_at?: string | null;
+  notes: string;
+  release_url: string;
+  platform_key: string;
+  asset?: UpdateAssetInfo | null;
+  checked_at: number;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "verifying" | "installing" | "ready" | "error" | string;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  percent: number;
+  message: string;
+}
+
+export interface UpdateInstallResult {
+  action: string;
+  file_path: string;
+  message: string;
+}
+
 export interface FlinxSettings {
   max_history: number;
   ignored_apps: string[];
@@ -114,6 +148,8 @@ export interface FlinxSettings {
   text_expander_enabled: boolean;
   text_expander_prefix: string;
   panel_opacity: number;
+  auto_check_updates: boolean;
+  update_mirror: string;
 }
 
 export interface SaveSettingsResponse {

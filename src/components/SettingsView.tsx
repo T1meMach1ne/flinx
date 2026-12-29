@@ -1,19 +1,24 @@
 import { isMac, launcherKey, clipboardKey, stackKey } from "../platform";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { motion } from "motion/react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpCircle,
+  CheckCircle2,
   Cloud,
   CloudDownload,
   CloudUpload,
   Download,
+  ExternalLink,
   Globe,
   Keyboard,
   Lock,
   ChevronDown,
   Plus,
+  RefreshCw,
   Save,
   Shield,
   Trash2,
@@ -26,6 +31,9 @@ import type {
   SaveSettingsResponse,
   ShortcutConfig,
   SyncImportSummary,
+  UpdateCheckResult,
+  UpdateInstallResult,
+  UpdateProgressEvent,
   WebDavPullResponse,
   WebSearchEngine,
 } from "../types/flinx";
@@ -36,6 +44,9 @@ interface SettingsViewProps {
   status: AppStatus | null;
   onNotify: (msg: string) => void;
   onRefreshStatus: () => void;
+  availableUpdate?: UpdateCheckResult | null;
+  onUpdateResult?: (res: UpdateCheckResult | null) => void;
+  updateCheckTrigger?: number;
 }
 
 function AppleSwitch({
@@ -71,6 +82,12 @@ function AppleSwitch({
   );
 }
 
+function formatBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 const DEFAULT_SHORTCUTS: ShortcutConfig = {
   launcher: launcherKey,
   clipboard: clipboardKey,
@@ -84,6 +101,9 @@ export default function SettingsView({
   status,
   onNotify,
   onRefreshStatus,
+  availableUpdate,
+  onUpdateResult,
+  updateCheckTrigger = 0,
 }: SettingsViewProps) {
   const [settings, setSettings] = useState<FlinxSettings | null>(null);
   const [saved, setSaved] = useState<FlinxSettings | null>(null);
@@ -102,6 +122,14 @@ export default function SettingsView({
   const [newEngUrl, setNewEngUrl] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
   const [recordingKey, setRecordingKey] = useState<keyof ShortcutConfig | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(
+    availableUpdate ?? null
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState("");
+  const handledTriggerRef = useRef(0);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
     const mods: string[] = [];
@@ -137,6 +165,88 @@ export default function SettingsView({
   };
 
   useEffect(() => {
+    if (availableUpdate) setUpdateInfo(availableUpdate);
+  }, [availableUpdate]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    const unlisten = listen<UpdateProgressEvent>("flinx://update-progress", ({ payload }) => {
+      setUpdateProgress(payload);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    if (checkingUpdate || installingUpdate) return;
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      onNotify("仅桌面端支持在线检查更新");
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateError("");
+    try {
+      const mirrorOverride = settings?.update_mirror ?? undefined;
+      const res = await invoke<UpdateCheckResult>("check_for_updates", {
+        mirrorOverride,
+      });
+      setUpdateInfo(res);
+      onUpdateResult?.(res);
+      if (res.has_update) {
+        onNotify(`发现新版本 Flinx v${res.latest_version}`);
+      } else {
+        onNotify(`当前已是最新版本 v${res.current_version}`);
+      }
+    } catch (e) {
+      const msg = String(e);
+      setUpdateError(msg);
+      onNotify(`检查更新失败：${msg}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, installingUpdate, settings?.update_mirror, onNotify, onUpdateResult]);
+
+  useEffect(() => {
+    if (
+      active &&
+      settings &&
+      updateCheckTrigger > 0 &&
+      updateCheckTrigger !== handledTriggerRef.current
+    ) {
+      handledTriggerRef.current = updateCheckTrigger;
+      void handleCheckUpdates();
+    }
+  }, [active, settings, updateCheckTrigger, handleCheckUpdates]);
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.asset || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError("");
+    setUpdateProgress({
+      stage: "downloading",
+      downloaded_bytes: 0,
+      total_bytes: updateInfo.asset.size ?? null,
+      percent: 0,
+      message: `正在准备下载 ${updateInfo.asset.name}...`,
+    });
+    try {
+      const res = await invoke<UpdateInstallResult>("download_and_install_update", {
+        asset: updateInfo.asset,
+        mirrorOverride: settings?.update_mirror ?? undefined,
+      });
+      onNotify(res.message);
+    } catch (e) {
+      const msg = String(e);
+      setUpdateError(msg);
+      setUpdateProgress(null);
+      onNotify(`更新失败：${msg}`);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
     if (!active || saved) return;
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       const fallback: FlinxSettings = {
@@ -157,6 +267,8 @@ export default function SettingsView({
         text_expander_enabled: true,
         text_expander_prefix: ";",
         panel_opacity: 95,
+        auto_check_updates: true,
+        update_mirror: "",
       };
       loadSnapshot(fallback);
       return;
@@ -483,6 +595,156 @@ export default function SettingsView({
                 onChange={(v) => setSettings({ ...settings, text_expander_enabled: v })}
               />
               </>}
+            </div>
+
+            <div className="space-y-2.5 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2 text-zinc-200">
+                  <ArrowUpCircle size={16} className="shrink-0 text-amber-400" />
+                  <span className="font-medium">软件更新</span>
+                  <span className="rounded-full bg-white/8 px-2 py-0.5 font-mono text-xs text-zinc-300">
+                    v{status?.version ?? "0.1.0"}
+                  </span>
+                  <span className="rounded-full bg-white/6 px-2 py-0.5 text-xs text-zinc-400">
+                    {isMac ? "macOS" : settings.portable_mode ? "便携版" : "安装版"}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex items-center gap-2 text-xs text-zinc-300">
+                    <span>启动时自动检查</span>
+                    <AppleSwitch
+                      label="启动时自动检查更新"
+                      checked={settings.auto_check_updates ?? true}
+                      onChange={(v) => setSettings({ ...settings, auto_check_updates: v })}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckUpdates()}
+                    disabled={checkingUpdate || installingUpdate}
+                    className="flinx-pressable flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/6 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/12 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                    <span>{checkingUpdate ? "检查中…" : "检查更新"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-zinc-400">下载镜像</span>
+                <input
+                  value={settings.update_mirror ?? ""}
+                  onChange={(e) => setSettings({ ...settings, update_mirror: e.target.value })}
+                  placeholder="留空直连 GitHub，或填写如 https://gh-proxy.com/"
+                  className="min-w-[220px] flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1 font-mono text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSettings({ ...settings, update_mirror: "https://gh-proxy.com/" })}
+                  className="flinx-pressable rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-300 hover:bg-white/10"
+                >
+                  国内镜像
+                </button>
+                {settings.update_mirror && (
+                  <button
+                    type="button"
+                    onClick={() => setSettings({ ...settings, update_mirror: "" })}
+                    className="flinx-pressable rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                  >
+                    恢复直连
+                  </button>
+                )}
+              </div>
+
+              {updateInfo?.has_update && (
+                <div className="space-y-2 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-amber-200">
+                        发现新版本 Flinx v{updateInfo.latest_version}
+                      </span>
+                      {updateInfo.asset?.size ? (
+                        <span className="font-mono text-zinc-400">
+                          {formatBytes(updateInfo.asset.size)}
+                        </span>
+                      ) : null}
+                      {updateInfo.asset?.sha256 ? (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
+                          SHA-256 校验
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          invoke("open_url", { url: updateInfo.release_url }).catch(() => {});
+                        }}
+                        className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/12 bg-black/25 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
+                      >
+                        <ExternalLink className="h-3 w-3" /> 发布说明
+                      </button>
+                      {updateInfo.asset && (
+                        <button
+                          type="button"
+                          onClick={() => void handleInstallUpdate()}
+                          disabled={installingUpdate}
+                          className="flinx-pressable flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>
+                            {installingUpdate
+                              ? "更新中…"
+                              : isMac
+                                ? "下载并打开 DMG"
+                                : settings.portable_mode
+                                  ? "下载并自动替换"
+                                  : "下载并安装"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {updateInfo.notes.trim() && (
+                    <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap rounded-lg bg-black/30 p-2 font-sans text-xs leading-relaxed text-zinc-300">
+                      {updateInfo.notes.trim()}
+                    </pre>
+                  )}
+
+                  {updateProgress && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs text-amber-100 tabular-nums">
+                        <span className="truncate">{updateProgress.message}</span>
+                        <span className="shrink-0 font-mono">
+                          {updateProgress.total_bytes
+                            ? `${formatBytes(updateProgress.downloaded_bytes)} / ${formatBytes(updateProgress.total_bytes)} (${updateProgress.percent}%)`
+                            : `${updateProgress.percent}%`}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/40">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-150"
+                          style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {updateInfo && !updateInfo.has_update && !updateError && (
+                <div className="flex items-center gap-1.5 text-xs text-emerald-300/90">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>当前已是最新版本（v{updateInfo.current_version}）</span>
+                </div>
+              )}
+
+              {updateError && (
+                <p role="status" className="break-all text-xs text-amber-300">
+                  {updateError}
+                </p>
+              )}
             </div>
           </div>
           <button
