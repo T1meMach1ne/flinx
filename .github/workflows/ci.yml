@@ -114,6 +114,20 @@ jobs:
           test "${#files[@]}" -ge 3
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "${{ github.ref_name }}" "${files[@]}" --repo "${{ github.repository }}" --clobber
+            declare -A keep=()
+            for f in "${files[@]}"; do
+              keep["$(basename "$f")"]=1
+            done
+            mapfile -t existing_assets < <(gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
+            for asset in "${existing_assets[@]}"; do
+              if [[ -n "$asset" && -z "${keep[$asset]:-}" ]]; then
+                echo "Deleting stale asset: $asset"
+                gh release delete-asset "${{ github.ref_name }}" "$asset" --repo "${{ github.repository }}" --yes
+              fi
+            done
+            gh release edit "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" \
+              --title "Flinx ${{ github.ref_name }}"
           else
             gh release create "${{ github.ref_name }}" "${files[@]}" \
               --repo "${{ github.repository }}" \
