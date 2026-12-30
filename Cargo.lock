@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "flinx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "flinx-clipboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "flinx-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "flinx-launcher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
