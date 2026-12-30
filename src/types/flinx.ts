@@ -11,6 +11,9 @@ export interface ShortcutConfig {
   clipboard: string;
   quick_switch: string;
   paste_stack: string;
+  selection: string;
+  ocr: string;
+  qr: string;
 }
 
 export interface WebSearchEngine {
@@ -186,6 +189,8 @@ export type TransformAction =
   | "timestamp_to_date"
   | "date_to_timestamp"
   | "trim_lines"
+  | "unique_lines"
+  | "remove_blank_lines"
   | "uppercase"
   | "lowercase"
   | "sha256";

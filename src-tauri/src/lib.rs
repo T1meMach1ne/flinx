@@ -1,5 +1,8 @@
 mod crypto_sync;
+mod file_actions;
 mod image_cache;
+#[cfg(windows)]
+mod quick_actions;
 #[cfg(target_os = "macos")]
 mod macos;
 mod updater;
@@ -57,6 +60,18 @@ fn default_quick_switch_shortcut() -> String {
     "Ctrl+G".to_string()
 }
 
+fn default_selection_shortcut() -> String {
+    "Alt+Shift+A".into()
+}
+
+fn default_ocr_shortcut() -> String {
+    "Alt+Shift+O".into()
+}
+
+fn default_qr_shortcut() -> String {
+    "Alt+Shift+Q".into()
+}
+
 fn default_paste_stack_shortcut() -> String {
     if cfg!(target_os = "macos") { "Command+Shift+B" } else { "Alt+Shift+V" }.into()
 }
@@ -81,6 +96,12 @@ pub struct ShortcutConfig {
     pub quick_switch: String,
     #[serde(default = "default_paste_stack_shortcut")]
     pub paste_stack: String,
+    #[serde(default = "default_selection_shortcut")]
+    pub selection: String,
+    #[serde(default = "default_ocr_shortcut")]
+    pub ocr: String,
+    #[serde(default = "default_qr_shortcut")]
+    pub qr: String,
 }
 
 impl Default for ShortcutConfig {
@@ -90,6 +111,9 @@ impl Default for ShortcutConfig {
             clipboard: if cfg!(target_os = "macos") { "Command+Shift+V" } else { "Alt+V" }.into(),
             quick_switch: default_quick_switch_shortcut(),
             paste_stack: default_paste_stack_shortcut(),
+            selection: default_selection_shortcut(),
+            ocr: default_ocr_shortcut(),
+            qr: default_qr_shortcut(),
         }
     }
 }
@@ -1563,6 +1587,47 @@ fn apply_transform(input: String, action: TransformAction) -> Result<String, Str
     transform_text(&input, action).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn tool_clipboard_text() -> Result<String, String> {
+    let text = flinx_clipboard::read_clipboard_text().map_err(|_| "剪贴板中没有可读取的文本")?;
+    if text.len() > 512 * 1024 {
+        return Err("文本超过 512 KiB".into());
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+fn copy_qr_image(png: String) -> Result<(), String> {
+    use base64::Engine;
+    if png.len() > 2 * 1024 * 1024 {
+        return Err("二维码图像过大".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| e.to_string())?;
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    if width != height || width > 2048 {
+        return Err("无效二维码尺寸".into());
+    }
+    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?.into_rgba8();
+    flinx_clipboard::write_rgba_to_clipboard(rgba).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn transform_clipboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: TransformAction,
+    auto_paste: bool,
+) -> Result<(), String> {
+    let Some(CapturedClipboard::Text(input)) = read_system_clipboard().map_err(|e| e.to_string())?
+    else {
+        return Err("当前剪贴板没有可转换的文本".into());
+    };
+    let output = transform_text(&input, action).map_err(|e| e.to_string())?;
+    copy_text(app, state, output, false, Some(auto_paste)).map(|_| ())
+}
+
 // ---- Module C: Launcher, Windows Integration, IDE/Bookmarks, Timers & Scripts ----
 
 #[tauri::command]
@@ -2392,8 +2457,8 @@ fn list_ports(filter: Option<String>) -> Result<Vec<PortInfo>, String> {
 }
 
 #[tauri::command]
-fn kill_port_process(pid: u32) -> Result<String, String> {
-    kill_process_by_pid(pid).map_err(|e| e.to_string())
+fn kill_port_process(pid: u32, expected_name: String) -> Result<String, String> {
+    kill_process_by_pid(pid, &expected_name).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2634,6 +2699,12 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
         #[cfg(windows)]
         ("对话框跳转", cfg.quick_switch.trim(), "quick_switch"),
         ("顺序粘贴栈", cfg.paste_stack.trim(), "paste_stack"),
+        #[cfg(windows)]
+        ("划词动作", cfg.selection.trim(), "selection"),
+        #[cfg(windows)]
+        ("截图识别", cfg.ocr.trim(), "ocr"),
+        #[cfg(windows)]
+        ("二维码识别", cfg.qr.trim(), "qr"),
     ];
 
     for (label, raw, action) in entries {
@@ -2648,6 +2719,8 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
                         match action_str.as_str() {
                             "launcher" => toggle_or_switch_window(app, "launcher"),
                             "clipboard" => show_main_window(app, Some("clipboard")),
+                            #[cfg(windows)]
+                            "selection" | "ocr" | "qr" => quick_actions::hotkey(app, action),
                             "quick_switch" => handle_quick_switch_hotkey(app),
                             "paste_stack" => {
                                 if let Err(message) = pop_and_paste_stack_internal(app) {
@@ -2848,6 +2921,9 @@ pub fn run() {
             redact_preview,
             detect_transforms,
             apply_transform,
+            transform_clipboard,
+            tool_clipboard_text,
+            copy_qr_image,
             generate_uuid,
             current_timestamp,
             generate_strong_password,
@@ -2879,7 +2955,10 @@ pub fn run() {
             delete_script,
             execute_script,
             inspect_clipboard_image,
+            #[cfg(windows)]
+            quick_actions::recognize_image,
             preview_local_file,
+            file_actions::file_action,
             reveal_in_explorer,
             check_for_updates,
             get_cached_update,

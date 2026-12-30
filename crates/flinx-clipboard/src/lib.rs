@@ -169,6 +169,8 @@ pub enum TransformAction {
     TimestampToDate,
     DateToTimestamp,
     TrimLines,
+    UniqueLines,
+    RemoveBlankLines,
     Uppercase,
     Lowercase,
     Sha256,
@@ -244,6 +246,24 @@ pub fn detect_available_transforms(input: &str) -> Vec<TransformOption> {
             label: "Base64 解码".to_string(),
             recommended: true,
         });
+    }
+
+    if input.contains('\n') {
+        let mut seen = std::collections::HashSet::new();
+        if input.lines().any(|line| !seen.insert(line)) {
+            opts.push(TransformOption {
+                action: TransformAction::UniqueLines,
+                label: "按行去重".into(),
+                recommended: true,
+            });
+        }
+        if !trimmed.is_empty() && input.lines().any(|line| line.trim().is_empty()) {
+            opts.push(TransformOption {
+                action: TransformAction::RemoveBlankLines,
+                label: "删除空行".into(),
+                recommended: true,
+            });
+        }
     }
 
     // Always-available developer transforms
@@ -357,6 +377,28 @@ pub fn transform_text(input: &str, action: TransformAction) -> Result<String, Cl
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join("\n")),
+        TransformAction::UniqueLines | TransformAction::RemoveBlankLines => {
+            let mut seen = std::collections::HashSet::new();
+            let mut output = String::with_capacity(input.len());
+            for segment in input.split_inclusive('\n') {
+                let line = segment.trim_end_matches(['\r', '\n']);
+                let keep = if action == TransformAction::UniqueLines {
+                    seen.insert(line)
+                } else {
+                    !line.trim().is_empty()
+                };
+                if keep {
+                    output.push_str(segment);
+                }
+            }
+            if !input.ends_with('\n') && output.ends_with('\n') {
+                output.pop();
+                if output.ends_with('\r') {
+                    output.pop();
+                }
+            }
+            Ok(output)
+        }
         TransformAction::Uppercase => Ok(input.to_uppercase()),
         TransformAction::Lowercase => Ok(input.to_lowercase()),
         TransformAction::Sha256 => Ok(sha256_hex(input.as_bytes())),
@@ -488,6 +530,11 @@ pub fn read_system_clipboard() -> Result<Option<CapturedClipboard>, ClipboardErr
     Ok(None)
 }
 
+pub fn read_clipboard_text() -> Result<String, ClipboardError> {
+    arboard::Clipboard::new().and_then(|mut cb| cb.get_text())
+        .map_err(|e| ClipboardError::Arboard(e.to_string()))
+}
+
 pub fn write_text_to_clipboard(text: &str) -> Result<(), ClipboardError> {
     let mut cb = arboard::Clipboard::new().map_err(|e| ClipboardError::Arboard(e.to_string()))?;
     cb.set_text(text.to_string())
@@ -497,6 +544,10 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), ClipboardError> {
 pub fn write_image_file_to_clipboard(path: impl AsRef<Path>) -> Result<(), ClipboardError> {
     let dyn_img = image::open(path)?;
     let rgba = dyn_img.to_rgba8();
+    write_rgba_to_clipboard(rgba)
+}
+
+pub fn write_rgba_to_clipboard(rgba: image::RgbaImage) -> Result<(), ClipboardError> {
     let (width, height) = rgba.dimensions();
     let img_data = arboard::ImageData {
         width: width as usize,
@@ -621,6 +672,23 @@ mod tests {
         let res2 = redact_with_custom_rules("Fix PROJ-4092 now", &custom);
         assert_eq!(res2.redacted, "Fix [TICKET] now");
         assert_eq!(res2.hit_count, 1);
+    }
+
+    #[test]
+    fn line_actions_preserve_indentation_order_and_endings() {
+        use TransformAction::{RemoveBlankLines, UniqueLines};
+        let input = "  甲\r\n乙\r\n  \r\n  甲";
+        assert_eq!(transform_text(input, UniqueLines).unwrap(), "  甲\r\n乙\r\n  ");
+        assert_eq!(transform_text(input, RemoveBlankLines).unwrap(), "  甲\r\n乙\r\n  甲");
+        assert_eq!(transform_text("a\n a\na\n", UniqueLines).unwrap(), "a\n a\n");
+        for action in [UniqueLines, RemoveBlankLines] {
+            assert!(detect_available_transforms(input)
+                .iter()
+                .any(|opt| opt.action == action && opt.recommended));
+            assert!(!detect_available_transforms("a\nb\n")
+                .iter()
+                .any(|opt| opt.action == action));
+        }
     }
 
     #[test]

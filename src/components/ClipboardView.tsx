@@ -1,4 +1,5 @@
-import { primary, stackKey } from "../platform";
+import { isMac, primary, primaryPressed, stackKey } from "../platform";
+import ClipboardDiff from "./ClipboardDiff";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -12,8 +13,12 @@ import {
   Eye,
   EyeOff,
   FileText,
+  FileDiff,
   Image as ImageIcon,
   Layers,
+  ListChecks,
+  ScanText,
+  ScanQrCode,
   Pin,
   PinOff,
   Play,
@@ -34,6 +39,8 @@ import type {
 } from "../types/flinx";
 
 interface ClipboardViewProps {
+  onTools: (text: string) => void;
+  onRecognize: (id: number, kind: "qr" | "ocr") => void;
   query: string;
   initialPrivacyMask?: boolean;
   onNotify: (msg: string) => void;
@@ -72,6 +79,8 @@ function formatRelativeTime(ms: number): string {
 }
 
 export default function ClipboardView({
+  onTools,
+  onRecognize,
   query,
   initialPrivacyMask = false,
   onNotify,
@@ -82,6 +91,24 @@ export default function ClipboardView({
   const [tagFilter, setTagFilter] = useState<string>("all");
   const [tags, setTags] = useState<string[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [marked, setMarked] = useState<number[]>([]);
+  const [multi, setMulti] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const first = marked.length === 2 ? items.find(item => item.id === marked[0]) : undefined;
+  const second = marked.length === 2 ? items.find(item => item.id === marked[1]) : undefined;
+  const cancelMulti = () => {
+    setComparing(false);
+    setMarked([]);
+    setMulti(false);
+  };
+  const [separator, setSeparator] = useState("\n");
+  const loadSeq = useRef(0);
+  const transformSeq = useRef(0);
+  const toggleMark = (id: number) => {
+    setComparing(false);
+    setMulti(true);
+    setMarked(prev => prev.includes(id) ? prev.filter(n => n !== id) : [...prev, id]);
+  };
   const [privacyMask, setPrivacyMask] = useState(initialPrivacyMask);
   const [redactPreview, setRedactPreview] = useState<RedactResult | null>(null);
   const [showRedacted, setShowRedacted] = useState(false);
@@ -132,6 +159,7 @@ export default function ClipboardView({
   }, []);
 
   const loadItems = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const list = await invoke<ClipboardItem[]>("list_clipboard", {
         query: query.trim() || null,
@@ -139,6 +167,9 @@ export default function ClipboardView({
         tagFilter: tagFilter === "all" ? null : tagFilter,
         limit: 2000,
       });
+      if (seq !== loadSeq.current) return;
+      const available = new Set(list.filter(item => item.kind !== "image").map(item => item.id));
+      setMarked(prev => prev.filter(id => available.has(id)));
       setItems(list);
       setSelectedIdx((prev) => (list.length === 0 ? 0 : Math.min(prev, list.length - 1)));
     } catch {
@@ -147,6 +178,8 @@ export default function ClipboardView({
   }, [query, kindFilter, tagFilter]);
 
   useEffect(() => {
+    cancelMulti();
+    setSelectedIdx(0);
     loadItems();
     loadTags();
     loadPasteStack();
@@ -183,10 +216,14 @@ export default function ClipboardView({
   const selected = items[selectedIdx] ?? null;
 
   useEffect(() => {
+    let current = true;
+    ++transformSeq.current;
     setTransformedOutput(null);
     setEditingContent(null);
     setShowRedacted(privacyMask);
     setImageMeta(null);
+    setRedactPreview(null);
+    setTransforms([]);
 
     if (!selected) {
       setRedactPreview(null);
@@ -198,18 +235,19 @@ export default function ClipboardView({
       setRedactPreview(null);
       setTransforms([]);
       invoke<ImageMetadata>("inspect_clipboard_image", { path: selected.content })
-        .then(setImageMeta)
-        .catch(() => setImageMeta(null));
-      return;
+        .then(meta => { if (current) setImageMeta(meta); })
+        .catch(() => {});
+      return () => { current = false; };
     }
 
     invoke<RedactResult>("redact_preview", { input: selected.content })
-      .then(setRedactPreview)
-      .catch(() => setRedactPreview(null));
+      .then(result => { if (current) setRedactPreview(result); })
+      .catch(() => {});
 
     invoke<TransformOption[]>("detect_transforms", { input: selected.content })
-      .then(setTransforms)
-      .catch(() => setTransforms([]));
+      .then(result => { if (current) setTransforms(result); })
+      .catch(() => {});
+    return () => { current = false; };
   }, [selected?.id, selected?.content, selected?.kind, privacyMask]);
 
   // Keep keyboard-selected row visible in virtualized list
@@ -243,6 +281,7 @@ export default function ClipboardView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (saveSnippetItem || tagEditItem || editingContent !== null) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -259,7 +298,19 @@ export default function ClipboardView({
         setCtxMenu(null);
         return;
       }
-      if (items.length === 0) return;
+      if (e.key === "Escape" && multi) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (comparing && marked.length === 2) setComparing(false);
+        else cancelMulti();
+        return;
+      }
+      if (items.length === 0 || e.isComposing || (e.target instanceof HTMLElement && e.target.closest("select,button:not([data-clip-row])"))) return;
+      if (primaryPressed(e) && e.code === "Space" && selected && selected.kind !== "image") {
+        e.preventDefault();
+        if (!e.repeat) toggleMark(selected.id);
+        return;
+      }
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIdx((i) => Math.min(i + 1, items.length - 1));
@@ -268,12 +319,16 @@ export default function ClipboardView({
         setSelectedIdx((i) => Math.max(i - 1, 0));
       } else if (e.key === "Enter" && selected) {
         e.preventDefault();
-        handlePaste(selected, e.shiftKey, true);
+        if (multi) {
+          if (!e.repeat && selected.kind !== "image") toggleMark(selected.id);
+        } else {
+          handlePaste(selected, e.shiftKey, true);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [items.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu]);
+  }, [items.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu, multi, comparing, marked.length]);
 
   const handleTogglePrivacyMask = async () => {
     const next = !privacyMask;
@@ -379,24 +434,35 @@ export default function ClipboardView({
 
   const handleTransform = async (action: TransformAction) => {
     if (!selected) return;
+    const seq = ++transformSeq.current;
     try {
       const res = await invoke<string>("apply_transform", {
         input: selected.content,
         action,
       });
-      setTransformedOutput(res);
+      if (seq === transformSeq.current) setTransformedOutput(res);
     } catch (e) {
       onNotify(String(e));
     }
   };
 
-  const handleCopyCustom = async (text: string, redact = false) => {
+  const handleCopyCustom = async (text: string, redact = false, autoPaste = false) => {
     try {
-      await invoke("copy_text", { text, redact, autoPaste: false });
-      onNotify(redact ? "已脱敏并复制到剪贴板" : "已复制到剪贴板");
+      await invoke("copy_text", { text, redact, autoPaste });
+      onNotify(autoPaste ? "已粘贴" : redact ? "已脱敏并复制到剪贴板" : "已复制到剪贴板");
+      return true;
     } catch (e) {
       onNotify(String(e));
+      return false;
     }
+  };
+
+  const merge = async (autoPaste: boolean) => {
+    const byId = new Map(items.map(item => [item.id, item]));
+    const rows = marked.map(id => byId.get(id));
+    if (rows.length < 2 || rows.some(item => !item || item.kind === "image")) return;
+    const text = rows.map(item => item!.content).join(separator);
+    if (await handleCopyCustom(text, false, autoPaste)) cancelMulti();
   };
 
   const openRowContextMenu = (item: ClipboardItem, clientX: number, clientY: number) => {
@@ -468,6 +534,10 @@ export default function ClipboardView({
         </div>
 
         <div className="flex items-center gap-1.5 text-xs text-zinc-500">
+          <button title="多选文本" aria-pressed={multi} onClick={() => multi ? cancelMulti() : setMulti(true)}
+            className={`rounded-md px-2 ${multi ? "bg-amber-500/15 text-amber-300" : "text-zinc-400 hover:bg-white/6"}`}>
+            <ListChecks className="h-4 w-4" />
+          </button>
           <button
             onClick={handleToggleStackRecord}
             title={`顺序粘贴 (${stackKey})`}
@@ -667,6 +737,32 @@ export default function ClipboardView({
         )}
       </AnimatePresence>
 
+      {multi && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-white/10 px-4 py-1 text-xs text-zinc-300">
+          <Layers className="h-4 w-4 text-amber-400" />已选 {marked.length} 条
+          <select aria-label="合并分隔符" className="rounded-md bg-white/5 px-2" value={separator}
+            onChange={e => setSeparator(e.target.value)}>
+            <option value={"\n"}>换行</option>
+            <option value=" ">空格</option>
+            <option value=", ">逗号</option>
+            <option value="">直接拼接</option>
+          </select>
+          <button disabled={!first || !second} aria-pressed={comparing && !!second}
+            onClick={() => { setEditingContent(null); setComparing(v => !v); }}
+            className="ml-auto flex items-center gap-1 rounded-md bg-white/5 px-2 disabled:opacity-40 aria-pressed:bg-amber-500/20 aria-pressed:text-amber-300">
+            <FileDiff size={15} />文本对比
+          </button>
+          <button disabled={marked.length < 2} onClick={() => merge(false)}
+            className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 text-amber-200 disabled:opacity-40">
+            <Copy className="h-3.5 w-3.5" />合并复制
+          </button>
+          <button disabled={marked.length < 2} onClick={() => merge(true)}
+            className="flex items-center gap-1 rounded-md bg-white/5 px-2 disabled:opacity-40">
+            <Play className="h-3.5 w-3.5" />合并粘贴
+          </button>
+          <button title="取消多选" onClick={cancelMulti} className="px-2"><X className="h-4 w-4" /></button>
+        </div>
+      )}
       {/* Two-pane asymmetric 41/59 master-detail layout with Virtualized List */}
       <div className="flex min-h-0 flex-1">
         {/* Left Virtualized Master List */}
@@ -688,6 +784,7 @@ export default function ClipboardView({
               {visibleItems.map((item, localIdx) => {
                 const idx = startIdx + localIdx;
                 const active = idx === selectedIdx;
+                const order = marked.indexOf(item.id) + 1;
                 const KindIcon =
                   item.kind === "image"
                     ? ImageIcon
@@ -710,8 +807,19 @@ export default function ClipboardView({
                       right: 0,
                       height: `${ROW_HEIGHT - 4}px`,
                     }}
-                    onClick={() => setSelectedIdx(idx)}
-                    onDoubleClick={() => handlePaste(item, false, true)}
+                    data-clip-row
+                    aria-pressed={multi ? !!order : undefined}
+                    disabled={multi && item.kind === "image"}
+                    title={item.kind !== "image" ? primary + "+单击多选" : undefined}
+                    onClick={e => {
+                      setSelectedIdx(idx);
+                      if (item.kind !== "image" && (e.ctrlKey || e.metaKey || e.shiftKey || multi)) {
+                        if (e.detail < 2) toggleMark(item.id);
+                      }
+                    }}
+                    onDoubleClick={e => {
+                      if (!multi && !e.ctrlKey && !e.metaKey && !e.shiftKey) handlePaste(item, false, true);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setSelectedIdx(idx);
@@ -726,11 +834,11 @@ export default function ClipboardView({
                     {active && (
                       <span className="pointer-events-none absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500" />
                     )}
-                    <KindIcon
+                    {order ? <span className="min-w-4 rounded bg-amber-400/20 text-center text-xs text-amber-300">{order}</span> : <KindIcon
                       className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
                         active ? "text-amber-300" : "text-zinc-500"
                       }`}
-                    />
+                    />}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm text-zinc-200">{shownPreview}</div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
@@ -760,7 +868,9 @@ export default function ClipboardView({
 
         {/* Right Detail Inspector */}
         <div className={`${items.length ? "flex" : "hidden"} min-w-0 flex-1 flex-col bg-white/[0.012] p-3.5 overflow-y-auto`}>
-          {!selected ? (
+          {comparing && first && second ? (
+            <ClipboardDiff pair={[first, second]} masked={privacyMask} close={() => setComparing(false)} />
+          ) : !selected ? (
             <div className="flex h-full items-center justify-center text-xs text-zinc-600">
               选择左侧任意记录查看详情与快捷操作（支持右键菜单）
             </div>
@@ -788,6 +898,18 @@ export default function ClipboardView({
                   >
                     <Copy className="h-3 w-3" /> 粘贴
                   </button>
+                  {!isMac && selected.kind === "image" && (
+                    <button onClick={() => onRecognize(selected.id, "ocr")}
+                      className="flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/25">
+                      <ScanText size={14} />识别文字
+                    </button>
+                  )}
+                  {!isMac && selected.kind === "image" && (
+                    <button onClick={() => onRecognize(selected.id, "qr")} title="识别二维码"
+                      className="rounded-md bg-sky-500/15 px-2 text-sky-300 hover:bg-sky-500/25">
+                      <ScanQrCode size={16} />
+                    </button>
+                  )}
                   {selected.kind !== "image" && (
                     <>
                       <button
@@ -942,6 +1064,10 @@ export default function ClipboardView({
                     >
                       复制结果
                     </button>
+                    <button onClick={() => handleCopyCustom(transformedOutput, false, true)}
+                      className="flex items-center gap-1 rounded bg-amber-500/25 px-2 hover:bg-amber-500/35">
+                      <Play className="h-3 w-3" />粘贴结果
+                    </button>
                     <button
                       onClick={() => setTransformedOutput(null)}
                       className="rounded bg-white/10 px-2 py-0.5 text-zinc-300 hover:bg-white/15"
@@ -955,6 +1081,10 @@ export default function ClipboardView({
               {/* Quick Format Transforms */}
               {selected.kind !== "image" && transforms.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1">
+                  <button onClick={() => onTools(transformedOutput ?? selected.content)}
+                    className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 text-xs text-amber-200">
+                    <Sparkles size={13} />快捷动作
+                  </button>
                   {transforms.map((t) => (
                     <button
                       key={t.action}

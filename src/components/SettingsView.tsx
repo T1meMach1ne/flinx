@@ -93,6 +93,9 @@ const DEFAULT_SHORTCUTS: ShortcutConfig = {
   clipboard: clipboardKey,
   quick_switch: "Ctrl+G",
   paste_stack: stackKey,
+  selection: "Alt+Shift+A",
+  ocr: "Alt+Shift+O",
+  qr: "Alt+Shift+Q",
 };
 
 export default function SettingsView({
@@ -811,6 +814,9 @@ export default function SettingsView({
                 {renderShortcut("quick_switch", "文件对话框路径跳转")}
                 </>}
                 {renderShortcut("paste_stack", "顺序粘贴")}
+                {!isMac && renderShortcut("selection", "划词动作")}
+                {!isMac && renderShortcut("ocr", "截图识别")}
+                {!isMac && renderShortcut("qr", "二维码识别")}
               </div>
             </section>
 

@@ -802,7 +802,7 @@ pub fn list_listening_ports(filter: Option<&str>) -> Result<Vec<PortInfo>, Launc
     Ok(results)
 }
 
-pub fn kill_process_by_pid(pid: u32) -> Result<String, LauncherError> {
+pub fn kill_process_by_pid(pid: u32, expected_name: &str) -> Result<String, LauncherError> {
     if pid == 0 || pid == std::process::id() {
         return Err(LauncherError::Process("拒绝终止系统或 Flinx 自身进程".to_string()));
     }
@@ -812,6 +812,9 @@ pub fn kill_process_by_pid(pid: u32) -> Result<String, LauncherError> {
         .process(Pid::from_u32(pid))
         .ok_or_else(|| LauncherError::Process(format!("未找到 PID {pid}")))?;
     let name = proc_info.name().to_string_lossy().to_string();
+    if expected_name.is_empty() || !name.eq_ignore_ascii_case(expected_name) {
+        return Err(LauncherError::Process("进程信息已变化，请刷新后重试".into()));
+    }
     if proc_info.kill() {
         Ok(format!("已终止 {name} (PID {pid})"))
     } else {
@@ -1985,15 +1988,24 @@ impl FileIndex {
             return browse_directory_path(&path, limit);
         }
 
-        let tokens: Vec<String> = q
-            .to_lowercase()
-            .split_whitespace()
-            .filter(|t| !t.is_empty())
-            .map(|s| s.to_string())
-            .collect();
-        if tokens.is_empty() {
+        let lower = q.to_lowercase();
+        let mut extensions = Vec::new();
+        let mut directories = None;
+        let mut tokens = Vec::new();
+        for word in lower.split_whitespace() {
+            match word {
+                "type:dir" | "type:folder" => directories = Some(true),
+                "type:file" => directories = Some(false),
+                _ if word.starts_with("ext:") && word.len() > 4 => {
+                    extensions.extend(word[4..].split(',').map(|s| s.trim_start_matches('.')).filter(|s| !s.is_empty()));
+                }
+                _ => tokens.push(word),
+            }
+        }
+        if tokens.is_empty() && directories.is_none() && extensions.is_empty() {
             return Vec::new();
         }
+        let phrase = tokens.join(" ");
 
         let Ok(guard) = self.entries.read() else {
             return Vec::new();
@@ -2002,16 +2014,31 @@ impl FileIndex {
         let mut scored: Vec<(i32, &IndexedFile, Vec<usize>)> = Vec::with_capacity(64);
 
         for item in guard.iter() {
+            if directories.is_some_and(|dir| dir != item.is_dir) {
+                continue;
+            }
+            if !extensions.is_empty() {
+                if item.is_dir || !item.lower_name.rsplit_once('.').is_some_and(|(name, ext)| {
+                    !name.is_empty() && extensions.contains(&ext)
+                }) {
+                    continue;
+                }
+            }
             // Fast path pre-filter: every token must match name, path, or pinyin initials
             let mut all_match = true;
             let mut score = 0i32;
             let mut matched_indices = Vec::new();
 
-            if tokens.len() == 1 {
-                let tok = &tokens[0];
-                if item.lower_name == *tok {
+            if tokens.is_empty() {
+                score = 500;
+            } else if tokens.len() == 1 {
+                let tok = tokens[0];
+                if item.lower_name == tok {
                     score = 1150;
                     matched_indices = (0..item.name.chars().count()).collect();
+                } else if !item.is_dir && item.lower_name.rsplit_once('.').is_some_and(|(stem, _)| stem == tok) {
+                    score = 1080;
+                    matched_indices = (0..tok.chars().count()).collect();
                 } else if item.lower_name.starts_with(tok) {
                     let tok_chars = tok.chars().count();
                     score = 1000 - ((item.name.chars().count() as i32 - tok_chars as i32) * 2).min(150);
@@ -2033,9 +2060,11 @@ impl FileIndex {
                 }
             } else {
                 // Multi-token search (e.g. "flinx cargo" or "2026 pdf")
-                for tok in &tokens {
-                    if item.lower_name.contains(tok) {
-                        score += 360;
+                for &tok in &tokens {
+                    if let Some(pos) = item.lower_name.find(tok) {
+                        score += if pos == 0 { 410 } else { 360 };
+                        let start = item.lower_name[..pos].chars().count();
+                        matched_indices.extend(start..start + tok.chars().count());
                     } else if !item.pinyin_initials.is_empty() && item.pinyin_initials.contains(tok) {
                         score += 300;
                     } else if item.lower_path.contains(tok) {
@@ -2043,6 +2072,16 @@ impl FileIndex {
                     } else {
                         all_match = false;
                         break;
+                    }
+                }
+                if all_match {
+                    matched_indices.sort_unstable();
+                    matched_indices.dedup();
+                    score = score * 2 / tokens.len() as i32;
+                    if item.lower_name == phrase {
+                        score = 1150;
+                    } else if item.lower_name.starts_with(&phrase) {
+                        score = 1000;
                     }
                 }
             }
@@ -2061,11 +2100,17 @@ impl FileIndex {
             scored.push((score, item, matched_indices));
         }
 
-        scored.sort_by(|a, b| {
+        let rank = |a: &(i32, &IndexedFile, Vec<usize>), b: &(i32, &IndexedFile, Vec<usize>)| {
             b.0.cmp(&a.0)
                 .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
-        });
-        scored.truncate(limit);
+                .then_with(|| a.1.lower_path.cmp(&b.1.lower_path))
+                .then_with(|| a.1.path.cmp(&b.1.path))
+        };
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit, rank);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(rank);
 
         scored
             .into_iter()
@@ -2705,6 +2750,34 @@ fn format_number(val: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_filters_and_ranking() {
+        let index = FileIndex::new();
+        for (parent, name, is_dir) in [
+            ("z", "报表.xlsx", false), ("a", "报表.xlsx", false),
+            ("a", "报表新版.xlsx", false), ("a", "报表.xls", false),
+            ("a", "报表.xlsx", true), ("a", "年度 报表.txt", false),
+            ("a", "年度报表.txt", false),
+        ] {
+            let path = format!("{parent}/{name}");
+            index.entries.write().unwrap().push(IndexedFile {
+                name: name.into(), lower_name: name.to_lowercase(),
+                lower_path: path.to_lowercase(), path, parent: parent.into(),
+                is_dir, pinyin_initials: String::new(),
+            });
+        }
+        let files = index.search("报表 ext:.XLSX", 2);
+        assert_eq!(files[0].path, "a/报表.xlsx");
+        assert_eq!(files[1].path, "z/报表.xlsx");
+        assert_eq!(index.search("ext:xls,xlsx", 10).len(), 4);
+        assert_eq!(index.search("报表 type:dir", 10).len(), 1);
+        assert_eq!(index.search("type:file", 10).len(), 6);
+        assert!(index.search("type:dir ext:xlsx", 10).is_empty());
+        let phrase = index.search("年度 报表", 10);
+        assert_eq!(phrase[0].name, "年度 报表.txt");
+        assert_eq!(phrase[0].matched_indices, [0, 1, 3, 4]);
+    }
 
     #[test]
     fn direct_navigation_preserves_platform_separators_and_home() {

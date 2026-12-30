@@ -1,5 +1,5 @@
 import { isMac, primary, primaryPressed, launcherKey, clipboardKey } from "./platform";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import ClipboardView from "./components/ClipboardView";
 import LauncherView from "./components/LauncherView";
+import type { QuickSource } from "./components/QuickActions";
 import SettingsView from "./components/SettingsView";
 import type {
   ActiveTimerState,
@@ -36,6 +37,7 @@ const MODES: { id: FlinxMode; label: string; shortcut: string; icon: typeof Term
 const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
 const panel = isTauri() ? getCurrentWindow() : null;
+const QuickActions = lazy(() => import("./components/QuickActions"));
 const RESIZE_AREAS = {
   North: "inset-x-3 top-0 h-1.5 cursor-ns-resize",
   South: "inset-x-3 bottom-0 h-1.5 cursor-ns-resize",
@@ -55,6 +57,21 @@ function formatCountdown(endsAtMs: number, nowMs: number): string {
 }
 
 export default function App() {
+  const [quick, setQuick] = useState<QuickSource | null>(null);
+  const quickId = useRef(0);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const sub = listen<[QuickSource["kind"], string]>("flinx://quick-action", ({ payload: [kind, text] }) => {
+      quickId.current++;
+      setQuick({ kind, text, global: true });
+    });
+    const clear = () => setQuick(null);
+    window.addEventListener("blur", clear);
+    return () => {
+      sub.then(unlisten => unlisten());
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
   const [mode, setMode] = useState<FlinxMode>("launcher");
   const [maximized, setMaximized] = useState(false);
   const [previewOpacity, setPreviewOpacity] = useState<number>();
@@ -127,6 +144,7 @@ export default function App() {
       : Promise.resolve(() => {});
     const unlistenMode = inTauri
       ? listen<string>("flinx://switch-mode", (event) => {
+          setQuick(null);
           const next = event.payload as FlinxMode;
           if (
             next === "launcher" ||
@@ -175,6 +193,7 @@ export default function App() {
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (e.key === "F5" || (primaryPressed(e) && ["r", "p", "s"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
         return;
@@ -490,6 +509,8 @@ export default function App() {
               >
                 {mode === "launcher" && (
                   <LauncherView
+                    onTool={(tool, text = "") => setQuick({ kind: "text", tool, text, global: false })}
+                    onFileAction={(filePath, kind) => setQuick({ kind, filePath, text: "", global: false })}
                     query={query}
                     onSetQuery={(next) => {
                       setQuery(next);
@@ -500,6 +521,8 @@ export default function App() {
                 )}
                 {mode === "clipboard" && (
                   <ClipboardView
+                    onTools={text => setQuick({ kind: "text", text, global: false })}
+                    onRecognize={(imageId, kind) => setQuick({ kind, imageId, text: "", global: false })}
                     query={query}
                     initialPrivacyMask={status?.privacy_mask ?? false}
                     onNotify={notify}
@@ -511,6 +534,10 @@ export default function App() {
             </AnimatePresence>
           </div>
 
+          {quick && <Suspense fallback={null}><QuickActions key={quickId.current} source={quick} notify={notify} close={() => {
+            setQuick(null);
+            if (quick.global) invoke("hide_window").catch(() => {});
+          }} /></Suspense>}
           {/* Single Unified Footer HUD */}
           {mode === "clipboard" && (
             <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-500">

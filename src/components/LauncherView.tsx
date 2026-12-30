@@ -24,6 +24,9 @@ import {
   FolderInput,
   FolderOpen,
   Globe,
+  Hash,
+  ScanText,
+  ScanQrCode,
   KeyRound,
   Maximize2,
   MoreHorizontal,
@@ -59,10 +62,16 @@ import type {
   ScriptRunResult,
   Snippet,
   SystemCommandEntry,
+  TransformAction,
   WindowEntry,
 } from "../types/flinx";
 
+import type { FileAction } from "./QuickActions";
+import { type Tool, toolLabels, webAddress } from "./textCommands";
+
 interface LauncherViewProps {
+  onTool: (tool: Tool, value?: string) => void;
+  onFileAction: (path: string, action: FileAction) => void;
   query: string;
   onSetQuery: (next: string) => void;
   onNotify: (msg: string) => void;
@@ -73,8 +82,28 @@ type BuiltinCmd = {
   title: string;
   subtitle: string;
   keywords: string;
-  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "processes" | "new_snippet" | "new_script" | "refresh";
+  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "processes" | "new_snippet" | "new_script" | "refresh" | "transform";
+  transform?: TransformAction;
+  tool?: Tool;
+  url?: string;
 };
+
+const TEXT_ACTIONS: [TransformAction, string, string][] = [
+  ["json_pretty", "JSON 格式化", "json pretty format 美化"],
+  ["json_minify", "JSON 压缩", "json min minify compact"],
+  ["base64_encode", "Base64 编码", "base64 b64 encode"],
+  ["base64_decode", "Base64 解码", "base64 b64 decode"],
+  ["url_encode", "URL 编码", "url encode 网址"],
+  ["url_decode", "URL 解码", "url decode 网址"],
+  ["trim_lines", "逐行去空白", "trim 清理 空格"],
+  ["unique_lines", "按行去重", "uniq unique dedup 去重 重复行"],
+  ["remove_blank_lines", "删除空行", "blank 空行 清理"],
+  ["uppercase", "转为大写", "upper uppercase"],
+  ["lowercase", "转为小写", "lower lowercase"],
+  ["sha256", "SHA-256 摘要", "sha256 hash"],
+  ["timestamp_to_date", "时间戳转日期", "timestamp date"],
+  ["date_to_timestamp", "日期转时间戳", "date timestamp"],
+];
 
 const BUILTIN_COMMANDS: BuiltinCmd[] = [
   {
@@ -115,7 +144,7 @@ const BUILTIN_COMMANDS: BuiltinCmd[] = [
   {
     id: "processes",
     title: "进程管理与内存排行 (ps / kill)",
-    subtitle: "输入 ps 或 kill <名称> 按内存排序并一键终止进程",
+    subtitle: "输入 ps 或 kill <名称> 按内存排序，确认后终止进程",
     keywords: "ps proc kill task process memory 进程 内存 杀进程",
     icon: "processes",
   },
@@ -303,7 +332,7 @@ function parentDirectoryQuery(raw: string): string | null {
   return crumbs[crumbs.length - 2].target;
 }
 
-export default function LauncherView({ query, onSetQuery, onNotify }: LauncherViewProps) {
+export default function LauncherView({ query, onSetQuery, onNotify, onFileAction, onTool }: LauncherViewProps) {
   const [data, setData] = useState<LauncherSearchResult | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showAllPorts, setShowAllPorts] = useState(false);
@@ -342,6 +371,18 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
   } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const querySeqRef = useRef(0);
+  const [pendingKill, setPendingKill] = useState<{ name: string; pid: number; port?: number } | null>(null);
+  const killDialog = useRef<HTMLDialogElement>(null);
+  const killing = useRef(false);
+  useEffect(() => {
+    if (!pendingKill) return;
+    const dialog = killDialog.current!;
+    dialog.showModal();
+    dialog.querySelector("button")?.focus();
+    const clear = () => setPendingKill(null);
+    window.addEventListener("blur", clear);
+    return () => { window.removeEventListener("blur", clear); dialog.close(); };
+  }, [pendingKill]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -623,15 +664,47 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       q === "p" ||
       q.startsWith("p ") ||
       q.startsWith("f ") ||
+      q.startsWith("file ") ||
       /^[a-z]:/i.test(q);
 
     if (!isSpecializedPrefix) {
-      const matchedBuiltins = BUILTIN_COMMANDS.filter(
-        (cmd) =>
-          !q ||
-          cmd.title.toLowerCase().includes(q) ||
-          cmd.keywords.toLowerCase().includes(q)
-      );
+      const words = q.split(/\s+/);
+      const matches = (title: string, keywords: string) => {
+        const haystack = (title + " " + keywords).toLowerCase();
+        return words.every(word => haystack.includes(word));
+      };
+      if (q.length >= 2) {
+        const actions: UnifiedItem[] = [];
+        for (const [transform, title, keywords] of TEXT_ACTIONS) {
+          if (!matches(title, keywords + " 剪贴板 转换 clip")) continue;
+          actions.push({
+            kind: "builtin", id: "transform-" + transform, section: "剪贴板动作", score: 100,
+            data: { id: transform, transform, title, keywords, subtitle: "当前剪贴板文本", icon: "transform" },
+          });
+        }
+        const explicit = ["json", "base64", "b64", "url", "sha256", "trim", "clip", "剪贴板", "转换", "去重", "空行", "uniq", "dedup"];
+        if (words.some(word => explicit.includes(word)) ||
+            actions.some(item => item.kind === "builtin" && item.data.title.toLowerCase() === q)) {
+          list.unshift(...actions);
+        } else {
+          list.push(...actions);
+        }
+      }
+      const address = data?.files.some(file => file.name.toLowerCase() === q) ? null : webAddress(query);
+      const commands: [Tool, string[]][] = [
+        ["sql", ["sql", "格式化sql", "sql格式化"]],
+        ["regex", ["regex", "regexp", "正则", "正则测试"]],
+        ["validate", ["json校验", "json验证", "jsoncheck", "校验json"]],
+        ["generate", ["qr", "qrcode", "二维码", "生成二维码"]],
+      ];
+      for (const [tool, aliases] of commands) {
+        if (!aliases.includes(q.replace(/\s+/g, "")) && !(address && tool === "generate")) continue;
+        list.unshift({ kind: "builtin", id: "tool-" + tool, section: "快捷动作", score: 110,
+          data: { id: tool, title: toolLabels[tool], tool, url: address ?? undefined, subtitle: address ?? "文本工具", keywords: "", icon: "transform" } });
+      }
+      if (address) list.unshift({ kind: "builtin", id: "open-link", section: "快捷动作", score: 120,
+        data: { id: "open-link", title: "打开链接", url: address, subtitle: address, keywords: "", icon: "transform" } });
+      const matchedBuiltins = BUILTIN_COMMANDS.filter(cmd => matches(cmd.title, cmd.keywords));
       for (const cmd of matchedBuiltins.slice(0, q ? 3 : 5)) {
         list.push({
           kind: "builtin",
@@ -733,10 +806,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             if (secondary) {
               await copyValue(String(item.data.pid), "PID");
             } else {
-              const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
-              onNotify(msg);
-              fetchLauncher();
-              if (showAllPorts) loadManualPorts();
+              setPendingKill({ name: item.data.process_name, pid: item.data.pid, port: item.data.port });
             }
             break;
           case "process":
@@ -748,9 +818,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                 await copyValue(String(item.data.pid), "PID");
               }
             } else {
-              const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
-              onNotify(msg);
-              fetchLauncher();
+              setPendingKill({ name: item.data.name, pid: item.data.pid });
             }
             break;
           case "window": {
@@ -844,7 +912,14 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           }
           case "builtin": {
             const id = item.data.id;
-            if (id === "uuid") {
+            if (item.data.tool) {
+              onTool(item.data.tool, item.data.url);
+            } else if (id === "open-link" && item.data.url) {
+              await invoke("open_url", { url: item.data.url });
+            } else if (item.data.transform) {
+              await invoke("transform_clipboard", { action: item.data.transform, autoPaste: secondary });
+              onNotify(secondary ? "已粘贴转换结果" : "已复制转换结果");
+            } else if (id === "uuid") {
               const res = await invoke<QuickUtilityResult>("generate_uuid");
               setLastGenerated(res);
               await copyValue(res.value, "UUID");
@@ -909,6 +984,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       fetchLauncher,
       jumpPathToDialog,
       loadManualPorts,
+      onTool,
       onNotify,
       onSetQuery,
       query,
@@ -1003,11 +1079,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               label: `强制结束进程 (${item.data.process_name})`,
               danger: true,
               icon: Skull,
-              run: async () => {
-                const msg = await invoke<string>("kill_port_process", { pid: item.data.pid });
-                onNotify(msg);
-                fetchLauncher();
-              },
+              run: () => setPendingKill({ name: item.data.process_name, pid: item.data.pid }),
             },
           ];
 
@@ -1034,6 +1106,17 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               run: () => jumpPathToDialog(item.data.path),
             },
           ];
+          const { name, path, parent, is_dir } = item.data;
+          if (!is_dir && !isMac && /\.(png|jpe?g|webp|bmp)$/i.test(name)) {
+            actions.splice(1, 0,
+              { id: "ocr", label: "识别图片文字", icon: ScanText, run: () => onFileAction(path, "ocr") },
+              { id: "qr", label: "识别二维码", icon: ScanQrCode, run: () => onFileAction(path, "qr") }
+            );
+          } else if (!is_dir && /\.(txt|md|log|json|jsonl|csv|tsv|xml|ya?ml|toml|ini|properties|sql|html?|css|[jt]sx?|vue|rs|java|py|go|sh|ps1|c|cpp|h|cs|env)$/i.test(name)) {
+            actions.splice(1, 0, {
+              id: "text", label: "文本快捷动作", icon: FileCode2, run: () => onFileAction(path, "text"),
+            });
+          }
           if (item.data.is_dir) {
             actions.push({
               id: "drill",
@@ -1085,8 +1168,13 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
               shortcut: `${primary}+Shift+C`,
               icon: Copy,
               run: () => copyValue(item.data.path, "路径"),
-            }
+            },
+            { id: "copy_name", label: "复制名称", icon: Copy, run: () => copyValue(name, "名称") },
+            { id: "copy_parent", label: "复制父目录路径", icon: Folder, run: () => copyValue(parent, "父目录") }
           );
+          if (!is_dir) actions.push({
+            id: "sha256", label: "计算 SHA-256", icon: Hash, run: () => onFileAction(path, "sha256"),
+          });
           return actions;
         }
 
@@ -1407,7 +1495,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
           ];
       }
     },
-    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, previewOpen, query]
+    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, onFileAction, previewOpen, query]
   );
 
   const getActionsForItem = useCallback((item: UnifiedItem) => {
@@ -1446,6 +1534,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (showSnippetForm || showScriptForm) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -1745,6 +1834,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
       case "script":
         return { primary: "↵ 运行脚本", secondary: null };
       case "builtin":
+        if (activeItem.data.transform) return { primary: "↵ 转换并复制", secondary: "⇧↵ 转换并粘贴" };
         return { primary: "↵ 执行命令", secondary: null };
       case "web":
         return { primary: "↵ 浏览器打开", secondary: null };
@@ -1760,6 +1850,32 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
         if (menuState) setMenuState(null);
       }}
     >
+      {pendingKill && (
+        <dialog ref={killDialog} aria-label="确认结束进程" onCancel={() => setPendingKill(null)}
+          onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}
+          className="flinx-glass-popover fixed inset-0 m-auto w-96 rounded-xl p-5 text-zinc-200 backdrop:bg-black/50">
+          <h2 className="flex items-center gap-2 font-semibold"><Skull size={18} className="text-rose-400" />确认结束进程？</h2>
+          <p className="my-3 break-all font-mono text-sm">{pendingKill.name} · PID {pendingKill.pid}
+            {pendingKill.port && ` · 端口 ${pendingKill.port}`}</p>
+          <p className="text-xs text-zinc-400">未保存的更改可能丢失。</p>
+          <div className="mt-5 flex justify-end gap-2 text-sm">
+            <button className="rounded-md bg-white/10 px-4" onClick={() => setPendingKill(null)}>取消</button>
+            <button className="flex items-center gap-1 rounded-md bg-rose-700 px-4 text-white" onClick={async () => {
+              if (killing.current) return;
+              killing.current = true;
+              setPendingKill(null);
+              try {
+                onNotify(await invoke<string>("kill_port_process", { pid: pendingKill.pid, expectedName: pendingKill.name }));
+              } catch (error) { onNotify(String(error)); }
+              finally {
+                killing.current = false;
+                fetchLauncher();
+                if (showAllPorts) loadManualPorts();
+              }
+            }}><Skull size={14} />结束进程</button>
+          </div>
+        </dialog>
+      )}
       {/* Active File Dialog Quick Switch Banner */}
       {data?.active_file_dialog && (
         <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/12 px-4 py-1.5 text-xs text-amber-200">
@@ -2045,7 +2161,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     ref={(el) => {
                       itemRefs.current[idx] = el;
                     }}
-                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onMouseMove={() => setSelectedIdx(idx)}
                     onClick={() => executeItem(item, false)}
                     className={`flinx-pressable flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
                       isSelected
@@ -2088,7 +2204,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     ref={(el) => {
                       itemRefs.current[idx] = el;
                     }}
-                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onMouseMove={() => setSelectedIdx(idx)}
                     onClick={() => executeItem(item, false)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -2151,7 +2267,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
-                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onMouseMove={() => setSelectedIdx(idx)}
                   onClick={() => executeItem(item, false)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -2475,6 +2591,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
                     {item.kind === "builtin" && (
                       <>
                         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
+                          {item.data.icon === "transform" && <Code2 className="h-3.5 w-3.5 text-sky-300" />}
                           {item.data.icon === "uuid" && <KeyRound className="h-3.5 w-3.5 text-amber-300" />}
                           {item.data.icon === "ts" && <Clock className="h-3.5 w-3.5 text-sky-300" />}
                           {item.data.icon === "pwd" && <Sparkles className="h-3.5 w-3.5 text-emerald-300" />}
@@ -2764,7 +2881,7 @@ export default function LauncherView({ query, onSetQuery, onNotify }: LauncherVi
             key={`${menuState.item.id}-${menuState.x}-${menuState.y}`}
             initial={{ opacity: 0, scale: 0.92, filter: "blur(6px)" }}
             animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-            exit={{ opacity: 0, scale: 0.94, filter: "blur(4px)" }}
+            exit={{ opacity: 0, scale: 0.94, filter: "blur(4px)", pointerEvents: "none" }}
             transition={{ type: "spring", bounce: 0, duration: 0.22 }}
             style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
             onClick={(e) => e.stopPropagation()}
