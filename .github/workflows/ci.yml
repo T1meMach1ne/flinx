@@ -41,6 +41,8 @@ jobs:
           key: windows-x64
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+      - name: Run frontend unit tests
+        run: pnpm test
       - name: Build frontend
         run: pnpm build
       - name: Run Rust workspace tests
@@ -80,6 +82,8 @@ jobs:
           key: macos-arm64
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+      - name: Run frontend unit tests
+        run: pnpm test
       - name: Run macOS Rust library tests
         run: cargo test --locked --workspace --lib -- --skip math_edge_cases_and_live_system_scanners --skip lists_processes_and_previews_files_safely
       - name: Build macOS app & DMG (arm64)

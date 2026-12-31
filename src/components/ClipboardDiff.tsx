@@ -6,7 +6,7 @@ import type { ClipboardItem, RedactResult } from "../types/flinx";
 
 type Pair = [ClipboardItem, ClipboardItem];
 
-function compare(before: string, after: string) {
+export function compareTextLines(before: string, after: string) {
   const split = (text: string) => text.length ? text.split(/\r\n?|\n/) : [];
   const left = split(before);
   const right = split(after);
@@ -53,7 +53,7 @@ export default function ClipboardDiff({ pair, masked, close }: {
     if (tooLarge) return null;
     if (masked && (safe?.first !== first || safe.second !== second)) return undefined;
     const [a, b] = masked ? safe!.values : [first.content, second.content];
-    return reverse ? compare(b, a) : compare(a, b);
+    return reverse ? compareTextLines(b, a) : compareTextLines(a, b);
   }, [first, second, reverse, masked, safe, tooLarge]);
 
   return <section aria-label="文本对比" className="flex h-full min-h-0 flex-col gap-2">

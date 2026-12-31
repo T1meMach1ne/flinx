@@ -1,6 +1,7 @@
 import { isMac, primary, primaryPressed, stackKey } from "../platform";
 import ClipboardDiff from "./ClipboardDiff";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { extractCssColor, extractSourceApps, filterBySourceApp } from "./clipboardHelpers";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "motion/react";
@@ -14,6 +15,7 @@ import {
   EyeOff,
   FileText,
   FileDiff,
+  FolderOpen,
   Image as ImageIcon,
   Layers,
   ListChecks,
@@ -89,6 +91,7 @@ export default function ClipboardView({
   const [items, setItems] = useState<ClipboardItem[]>([]);
   const [kindFilter, setKindFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
+  const [sourceAppFilter, setSourceAppFilter] = useState<string>("all");
   const [tags, setTags] = useState<string[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [marked, setMarked] = useState<number[]>([]);
@@ -213,7 +216,25 @@ export default function ClipboardView({
     };
   }, [loadItems, loadPasteStack]);
 
-  const selected = items[selectedIdx] ?? null;
+  const sourceApps = useMemo(() => extractSourceApps(items), [items]);
+  const displayItems = useMemo(
+    () => filterBySourceApp(items, sourceAppFilter),
+    [items, sourceAppFilter]
+  );
+
+  useEffect(() => {
+    if (sourceAppFilter !== "all" && !sourceApps.includes(sourceAppFilter)) {
+      setSourceAppFilter("all");
+    }
+  }, [sourceApps, sourceAppFilter]);
+
+  useEffect(() => {
+    if (selectedIdx >= displayItems.length) {
+      setSelectedIdx(Math.max(0, displayItems.length - 1));
+    }
+  }, [displayItems.length, selectedIdx]);
+
+  const selected = displayItems[selectedIdx] ?? null;
 
   useEffect(() => {
     let current = true;
@@ -472,13 +493,13 @@ export default function ClipboardView({
   };
 
   // Virtualized slice bounds
-  const totalHeight = items.length * ROW_HEIGHT;
+  const totalHeight = displayItems.length * ROW_HEIGHT;
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const endIdx = Math.min(
-    items.length,
+    displayItems.length,
     Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN
   );
-  const visibleItems = items.slice(startIdx, endIdx);
+  const visibleItems = displayItems.slice(startIdx, endIdx);
 
   return (
     <div
@@ -503,6 +524,27 @@ export default function ClipboardView({
               {f.label}
             </button>
           ))}
+          {sourceApps.length > 0 && (
+            <>
+              <span className="mx-1 text-zinc-700">|</span>
+              <select
+                aria-label="按来源应用筛选"
+                value={sourceAppFilter}
+                onChange={(e) => {
+                  setSourceAppFilter(e.target.value);
+                  setSelectedIdx(0);
+                }}
+                className="max-w-[130px] rounded-md border border-white/10 bg-black/35 px-1.5 py-0.5 text-xs text-zinc-300 focus:border-amber-400/50 focus:outline-none"
+              >
+                <option value="all">全部来源</option>
+                {sourceApps.map((app) => (
+                  <option key={app} value={app}>
+                    {app}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           {tags.length > 0 && (
             <>
               <span className="mx-1 text-zinc-700">|</span>
@@ -575,7 +617,7 @@ export default function ClipboardView({
             {privacyMask ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
             <span>隐私遮罩</span>
           </button>
-          <span className="tabular-nums">{items.length} 条</span>
+          <span className="tabular-nums">{displayItems.length} 条</span>
         </div>
       </div>
 
@@ -769,9 +811,9 @@ export default function ClipboardView({
         <div
           ref={listRef}
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          className={`flinx-scroll-mask overflow-y-auto px-2.5 py-2 ${items.length ? "w-[41%] border-r border-white/[0.075]" : "w-full"}`}
+          className={`flinx-scroll-mask overflow-y-auto px-2.5 py-2 ${displayItems.length ? "w-[41%] border-r border-white/[0.075]" : "w-full"}`}
         >
-          {items.length === 0 ? (
+          {displayItems.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center p-4 text-center text-sm text-zinc-200">
               <Sparkles className="mb-2 h-5 w-5 text-zinc-600" />
               <p>暂无剪贴板记录</p>
@@ -796,6 +838,8 @@ export default function ClipboardView({
                     ? maskPreviewText(item.preview)
                     : { masked: item.preview, hasSecret: false };
                 const shownPreview = privacyMask ? masked : item.preview;
+                const colorSwatch =
+                  item.kind !== "image" ? extractCssColor(item.content) : null;
 
                 return (
                   <button
@@ -840,7 +884,16 @@ export default function ClipboardView({
                       }`}
                     />}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm text-zinc-200">{shownPreview}</div>
+                      <div className="flex items-center gap-1.5 truncate text-sm text-zinc-200">
+                        {colorSwatch && (
+                          <span
+                            title={`颜色预览: ${colorSwatch}`}
+                            style={{ backgroundColor: colorSwatch }}
+                            className="inline-block h-3.5 w-3.5 shrink-0 rounded border border-white/30 shadow-sm"
+                          />
+                        )}
+                        <span className="truncate">{shownPreview}</span>
+                      </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
                         {item.pinned && <Pin className="h-2.5 w-2.5 text-amber-400" />}
                         {item.tag && (
@@ -1005,11 +1058,40 @@ export default function ClipboardView({
                       <img
                         src={imageMeta.preview_data_url}
                         alt={imageMeta.file_name}
+                        draggable
                         className="max-h-64 rounded-lg border border-white/10 object-contain"
                       />
-                      <div className="text-xs text-zinc-400">
-                        {imageMeta.width}×{imageMeta.height} · {imageMeta.format} ·{" "}
-                        {(imageMeta.size_bytes / 1024).toFixed(1)} KB
+                      <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-zinc-400">
+                        <span>
+                          {imageMeta.width}×{imageMeta.height} · {imageMeta.format} ·{" "}
+                          {(imageMeta.size_bytes / 1024).toFixed(1)} KB
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            invoke("reveal_in_explorer", { path: imageMeta.path }).catch((e) =>
+                              onNotify(String(e))
+                            )
+                          }
+                          className="flex items-center gap-1 rounded-md bg-white/8 px-2 py-0.5 text-zinc-200 hover:bg-white/15"
+                        >
+                          <FolderOpen className="h-3 w-3" /> 打开目录
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            invoke("copy_text", {
+                              text: imageMeta.path,
+                              redact: false,
+                              autoPaste: false,
+                            })
+                              .then(() => onNotify("已复制图片路径"))
+                              .catch((e) => onNotify(String(e)))
+                          }
+                          className="flex items-center gap-1 rounded-md bg-white/8 px-2 py-0.5 text-zinc-200 hover:bg-white/15"
+                        >
+                          <Copy className="h-3 w-3" /> 复制路径
+                        </button>
                       </div>
                     </>
                   ) : (

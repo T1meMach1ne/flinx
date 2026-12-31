@@ -10,6 +10,7 @@ pub struct ScriptPreset {
     pub shell: String,
     pub script: String,
     pub description: String,
+    pub mode: String,
 }
 
 pub fn script_presets() -> Vec<ScriptPreset> {
@@ -20,6 +21,7 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             shell: "powershell".to_string(),
             script: "ping -n 4 {{arg}}".to_string(),
             description: "示例：ping 8.8.8.8".to_string(),
+            mode: "text".to_string(),
         },
         ScriptPreset {
             title: "DNS 域名解析查询".to_string(),
@@ -27,6 +29,7 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             shell: "powershell".to_string(),
             script: "Resolve-DnsName -Name '{{arg}}' | Format-Table Name,Type,IPAddress -AutoSize".to_string(),
             description: "示例：dns github.com".to_string(),
+            mode: "text".to_string(),
         },
         ScriptPreset {
             title: "HTTP 响应头检测".to_string(),
@@ -34,6 +37,7 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             shell: "powershell".to_string(),
             script: "(Invoke-WebRequest -Uri '{{arg}}' -Method Head -TimeoutSec 8).Headers".to_string(),
             description: "示例：curlhead https://example.com".to_string(),
+            mode: "text".to_string(),
         },
         ScriptPreset {
             title: "Git 最近 N 条提交".to_string(),
@@ -41,6 +45,7 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             shell: "powershell".to_string(),
             script: "git log -n {{arg}} --oneline --decorate".to_string(),
             description: "示例：gitlog 10（需配置工作目录）".to_string(),
+            mode: "text".to_string(),
         },
         ScriptPreset {
             title: "查找大文件 (>100MB)".to_string(),
@@ -48,6 +53,23 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             shell: "powershell".to_string(),
             script: "Get-ChildItem -Path '{{arg}}' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 100MB } | Sort-Object Length -Descending | Select-Object -First 15 FullName, @{N='MB';E={[math]::Round($_.Length/1MB,1)}}".to_string(),
             description: "示例：bigfiles D:\\Downloads".to_string(),
+            mode: "text".to_string(),
+        },
+        ScriptPreset {
+            title: "[插件] 本机网卡与 IP 列表".to_string(),
+            keyword: "netip".to_string(),
+            shell: "powershell".to_string(),
+            script: "$items = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' } | ForEach-Object { @{ title=$_.IPAddress; subtitle=$_.InterfaceAlias; arg=$_.IPAddress; action='copy'; badge='IPv4' } }; @{ items=@($items) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
+            description: "Script Filter 插件示例：返回可搜索、回车复制的本机网卡列表".to_string(),
+            mode: "script_filter".to_string(),
+        },
+        ScriptPreset {
+            title: "[插件] 环境变量速查".to_string(),
+            keyword: "envlist".to_string(),
+            shell: "powershell".to_string(),
+            script: "$q='{{arg}}'.ToLower(); $items = Get-ChildItem Env: | Where-Object { !$q -or $_.Name.ToLower().Contains($q) -or $_.Value.ToLower().Contains($q) } | Select-Object -First 50 | ForEach-Object { @{ title=$_.Name; subtitle=$_.Value; arg=$_.Value; action='copy'; badge='ENV' } }; @{ items=@($items) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
+            description: "Script Filter 插件示例：输入 envlist path 检索并回车复制环境变量值".to_string(),
+            mode: "script_filter".to_string(),
         },
     ]
 }

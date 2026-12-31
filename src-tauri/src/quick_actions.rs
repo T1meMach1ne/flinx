@@ -180,6 +180,160 @@ pub(crate) async fn recognize_image(
     .map_err(|e| e.to_string())?
 }
 
+const SCREEN_CAPTURE_PS: &str = r#"
+param([string]$OutPath)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bmp.Size)
+$g.Dispose()
+
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = 'None'
+$form.StartPosition = 'Manual'
+$form.Bounds = $bounds
+$form.TopMost = $true
+$form.Cursor = [System.Windows.Forms.Cursors]::Cross
+$form.KeyPreview = $true
+$form.ShowInTaskbar = $false
+$form.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($form, $true, $null)
+
+$script:dragging = $false
+$script:startPt = [System.Drawing.Point]::Empty
+$script:currPt = [System.Drawing.Point]::Empty
+$script:rect = [System.Drawing.Rectangle]::Empty
+$script:captured = $false
+
+$form.Add_KeyDown({
+    if ($_.KeyCode -eq 'Escape') { $form.Close() }
+})
+$form.Add_MouseDown({
+    if ($_.Button -eq 'Left') {
+        $script:dragging = $true
+        $script:startPt = $_.Location
+        $script:currPt = $_.Location
+        $form.Invalidate()
+    } elseif ($_.Button -eq 'Right') {
+        $form.Close()
+    }
+})
+$form.Add_MouseMove({
+    if ($script:dragging) {
+        $script:currPt = $_.Location
+        $x = [Math]::Min($script:startPt.X, $script:currPt.X)
+        $y = [Math]::Min($script:startPt.Y, $script:currPt.Y)
+        $w = [Math]::Abs($script:currPt.X - $script:startPt.X)
+        $h = [Math]::Abs($script:currPt.Y - $script:startPt.Y)
+        $script:rect = New-Object System.Drawing.Rectangle $x, $y, $w, $h
+        $form.Invalidate()
+    }
+})
+$form.Add_MouseUp({
+    if ($script:dragging -and $_.Button -eq 'Left') {
+        $script:dragging = $false
+        if ($script:rect.Width -ge 8 -and $script:rect.Height -ge 8) {
+            $script:captured = $true
+        }
+        $form.Close()
+    }
+})
+$form.Add_Paint({
+    $gr = $_.Graphics
+    $gr.DrawImageUnscaled($bmp, 0, 0)
+    $dim = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(115, 0, 0, 0))
+    $gr.FillRectangle($dim, 0, 0, $bounds.Width, $bounds.Height)
+    $dim.Dispose()
+    if ($script:rect.Width -gt 0 -and $script:rect.Height -gt 0) {
+        $gr.DrawImage($bmp, $script:rect, $script:rect, [System.Drawing.GraphicsUnit]::Pixel)
+        $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 245, 158, 11)), 2
+        $gr.DrawRectangle($pen, $script:rect)
+        $pen.Dispose()
+    }
+})
+
+[void]$form.ShowDialog()
+if ($script:captured) {
+    $crop = $bmp.Clone($script:rect, $bmp.PixelFormat)
+    $crop.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+    $crop.Dispose()
+    Write-Output "OK"
+} else {
+    Write-Output "CANCELLED"
+}
+$bmp.Dispose()
+"#;
+
+pub(crate) fn capture_screen_region_png() -> Result<Option<Vec<u8>>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let tmp_path = std::env::temp_dir().join(format!("flinx-cap-{}.png", uuid::Uuid::new_v4()));
+    let out_arg = tmp_path.to_string_lossy().to_string();
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-Command",
+            SCREEN_CAPTURE_PS,
+            "-OutPath",
+            &out_arg,
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| format!("启动截图选区失败: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.contains("OK") || !tmp_path.exists() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&tmp_path).map_err(|e| format!("读取截图失败: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_path);
+    Ok(Some(bytes))
+}
+
+#[tauri::command]
+pub(crate) async fn capture_screen_quick_action(
+    app: AppHandle,
+    qr: Option<bool>,
+) -> Result<(), String> {
+    let is_qr = qr.unwrap_or(false);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match capture_screen_region_png() {
+            Ok(Some(png)) => {
+                let res = read_image(&png, is_qr);
+                show_main_window(&app_clone, None);
+                match res {
+                    Ok(text) => {
+                        let action = if is_qr { "qr" } else { "ocr" };
+                        let _ = app_clone.emit_to("main", "flinx://quick-action", (action, text));
+                    }
+                    Err(msg) => {
+                        let _ = app_clone.emit("flinx://notice", msg);
+                    }
+                }
+            }
+            Ok(None) => {
+                show_main_window(&app_clone, None);
+            }
+            Err(msg) => {
+                show_main_window(&app_clone, None);
+                let _ = app_clone.emit("flinx://notice", msg);
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 pub(crate) fn hotkey(app: &AppHandle, action: &'static str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static BUSY: AtomicBool = AtomicBool::new(false);
@@ -189,12 +343,23 @@ pub(crate) fn hotkey(app: &AppHandle, action: &'static str) {
     let app = app.clone();
     let original = unsafe { GetForegroundWindow() }.0 as usize;
     std::thread::spawn(move || {
+        let mut used_region_capture = false;
         let result = if matches!(action, "ocr" | "qr") {
             match read_system_clipboard() {
                 Ok(Some(CapturedClipboard::Image { png_bytes, .. })) => {
                     read_image(&png_bytes, action == "qr")
                 }
-                _ => Err("剪贴板中没有可识别的截图".into()),
+                _ => {
+                    used_region_capture = true;
+                    match capture_screen_region_png() {
+                        Ok(Some(png)) => read_image(&png, action == "qr"),
+                        Ok(None) => {
+                            BUSY.store(false, Ordering::Release);
+                            return;
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             }
         } else {
             let ignored = get_foreground_app_name().is_some_and(|name| {
@@ -211,7 +376,7 @@ pub(crate) fn hotkey(app: &AppHandle, action: &'static str) {
             }
         };
         BUSY.store(false, Ordering::Release);
-        if unsafe { GetForegroundWindow() }.0 as usize != original {
+        if !used_region_capture && unsafe { GetForegroundWindow() }.0 as usize != original {
             return;
         }
         show_main_window(&app, None);

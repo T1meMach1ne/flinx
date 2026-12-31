@@ -153,6 +153,8 @@ export interface FlinxSettings {
   panel_opacity: number;
   auto_check_updates: boolean;
   update_mirror: string;
+  everything_enabled?: boolean;
+  everything_cli_path?: string;
 }
 
 export interface SaveSettingsResponse {
@@ -316,6 +318,16 @@ export interface FileEntry {
   matched_indices?: number[];
 }
 
+export interface GrepMatch {
+  path: string;
+  file_name: string;
+  rel_path: string;
+  line_number: number;
+  line_text: string;
+  match_start: number;
+  match_end: number;
+}
+
 export interface Snippet {
   id: number;
   title: string;
@@ -344,6 +356,7 @@ export interface ScriptCommand {
   shell: string;
   script: string;
   working_dir: string | null;
+  mode?: "text" | "script_filter" | string;
   created_at: number;
   updated_at: number;
   score?: number;
@@ -358,6 +371,22 @@ export interface ScriptPreset {
   shell: string;
   script: string;
   description: string;
+  mode?: "text" | "script_filter" | string;
+}
+
+export interface ScriptFilterItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  arg: string;
+  action: "copy" | "paste" | "open_url" | "open_path" | string;
+  badge?: string | null;
+}
+
+export interface ScriptFilterResult {
+  items: ScriptFilterItem[];
+  duration_ms: number;
+  stderr: string;
 }
 
 export interface ScriptRunResult {
@@ -381,6 +410,7 @@ export interface LauncherSearchResult {
   system_commands?: SystemCommandEntry[];
   timer_spec?: ParsedTimerSpec | null;
   files: FileEntry[];
+  grep_matches?: GrepMatch[];
   web_match?: WebSearchMatch | null;
   indexed_files?: number;
   indexing_files?: boolean;

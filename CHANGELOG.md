@@ -1,54 +1,64 @@
-# Changelog
+# 更新日志
 
-All notable changes to **Flinx** are documented in this file.
+本文件记录 **Flinx** 的所有重要变更。
+
+## [未发布]
+
+### 新增
+- **结构化 Script Filter 轻量插件**：自定义脚本支持切换为 `script_filter` JSON 输出模式（兼容 `{"items": [...]}` 或 JSON 数组），在启动器中直接渲染为可二次筛选的交互式列表，支持复制（`copy`）、粘贴（`paste`）、打开链接（`open_url`）和打开路径（`open_path`）动作；内置 `netip`（本机网卡 IP 列表）与 `envlist`（环境变量速查）两个开箱即用的插件预设。
+- **一步式屏幕框选截图 OCR 与二维码识别（Windows）**：当剪贴板中没有图片时，按下 `Alt+Shift+O` 或 `Alt+Shift+Q` 会自动拉起原生全屏框选截图叠加层，框选后直接完成本地 OCR 或二维码解码；也可在启动器输入 `ocr` / `截图` / `扫码` 直接触发。
+- **剪贴板增强**：支持按来源应用筛选历史记录；对独立的 CSS 颜色值（`#HEX`、`rgb()`、`hsl()`）自动展示实时色块预览；图片详情页支持直接「打开目录」「复制路径」与拖拽。
+- **代码全文检索（`grep`）与 Everything 加速**：支持 `grep <关键词>` 检索工作区文件内容，或在目录钻取模式下输入 `<目录>\ grep <关键词>`（面包屑栏附带「在此目录 grep」快捷按钮）进行目录级全文检索，优先使用 `rg` 并自动回退纯 Rust 搜索，右侧预览分栏自动高亮命中行；Windows 可在设置中开启 Everything（`es.exe`）加速 `f <关键词>` 文件搜索，未检测到时自动回退内置索引器。
+
+### 变更与优化
+- **架构模块化重构与前端单元测试**：将 `crates/flinx-launcher/src/lib.rs`、`src-tauri/src/lib.rs` 与 `src/components/LauncherView.tsx` 拆分为职责清晰的领域子模块；引入 Vitest 补齐前端单元测试，并将 `pnpm test` 接入 GitHub Actions CI 门禁。
 
 ## [0.2.0] - 2026-12-30
 
-### Added
-- Filter files by extension or type and highlight multiple search terms. File actions include text tools, path copying and SHA-256 checksums.
-- Merge clipboard entries in selection order, compare two texts and clean duplicate or empty lines.
-- On Windows, use `Alt+Shift+A` for selected text, `Alt+Shift+O` for local OCR and `Alt+Shift+Q` to read QR codes.
-- Format SQL, test regular expressions, validate JSON and generate QR codes locally. Use system voices for read-aloud and open translation or search in the browser on request.
+### 新增
+- 文件搜索支持按扩展名（`ext:`）或类型（`type:`）筛选，并支持多关键词高亮；文件右键/动作菜单新增文本快捷工具、复制路径与 SHA-256 摘要校验。
+- 剪贴板支持按选择顺序多选合并复制/粘贴、双文本逐行对比（Diff）以及按行去重/删除空行。
+- Windows 支持全局快捷键：`Alt+Shift+A` 划词快捷动作、`Alt+Shift+O` 本地截图 OCR 文字识别、`Alt+Shift+Q` 本地二维码识别。
+- 内置快捷工具支持 SQL 格式化、JavaScript 正则实时测试、JSON 校验与本地二维码生成；支持系统本地语音朗读，并可按需跳转浏览器翻译或搜索。
 
-### Changed
-- Confirm process termination from port, process and window results. Cancel is selected by default.
-- Fixed keyboard focus in dialogs and unintended selection changes after a search.
+### 变更与修复
+- 端口、进程与窗口菜单中的强制结束进程操作均增加二次确认弹窗，且默认选中「取消」。
+- 修复弹窗中的键盘焦点问题，以及搜索结果刷新后选中项意外跳变的问题。
 
-### Earlier development notes (2026-12-27)
+### 早期开发记录（2026-12-27）
 
-- **Direction A — Windows Deep Integration**:
-  - **File Dialog Quick Switch (`Ctrl+G`)**: Automatically detects active Windows Open/Save (`#32770`) dialogs, jumps straight to the active Explorer folder, or sends any Flinx-searched folder/project path directly into the dialog (`Enter` or Right-Click → 发送路径至文件对话框).
-  - **IDE Recent Projects (`p <query>`)**: Read-only local scanner for **VS Code**, **Cursor** (`state.vscdb`), and **JetBrains IDEs** (`recentProjects.xml`) with direct launch and terminal/Quick Switch actions.
-  - **Browser Bookmarks (`bm <query>`)**: Local JSON indexing of **Chrome**, **Edge**, and **Brave** bookmarks with Chinese Pinyin fuzzy search.
-  - **Window Switcher & Lightweight Tiling (`w <query>`)**: Search and activate open Windows desktop windows, toggle **Always on Top** (`Shift+Enter`), snap **Left / Right / Center 80% / Maximize**, close window, or force-kill process.
-  - **System Commands & Pomodoro / Countdown Timer**: Lock screen, turn off display, empty Recycle Bin, toggle Windows Dark/Light mode, flush DNS, mute/volume controls, 25m Pomodoro, and freeform `timer 10m 喝水` / `timer 30s` with top-bar live countdown pill and native Windows notification upon completion.
-- **Direction B — Clipboard × Snippets × OCR Workflows**:
-  - **Global Text Expander**: Low-level Win32 `WH_KEYBOARD_LL` background engine — type `;keyword + Space/Tab` in any app to auto-expand snippets with `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, and `{{cursor}}` cursor repositioning (automatically muted in Flinx & password managers).
-  - **Sequential Paste Stack (`Alt+Shift+V`) & Clipboard Tags**: Record or enqueue multiple clipboard items into a FIFO paste stack for form filling; organize clipboard history with persistent SQLite tags and tag filter pills.
-- **Direction C — Zero-Prefix Inline Converters & Parameterized Scripts**:
-  - **Smart Inline Converters**: Bidirectional Unix timestamp ↔ date conversion, pure-Rust 5-field **Cron expression parser** (`cron 0 9 * * 1-5` with Chinese summary + next 5 trigger times), **local offline JWT decoder** (header/payload + expiration check), radix (`255 to hex`, `0b1010`), byte units (`128mb to kb`), CSS `px`/`rem`, length, mass, and temperature converters.
-  - **Parameterized Script Commands**: Support `{{arg}}`, `{{args}}`, `{{1}}..{{n}}` dynamic arguments (`<keyword> <args>`), live command preview, configurable working directory, and 5 built-in developer script presets (`ping`, `dns`, `curlhead`, `gitlog`, `bigfiles`).
-- **Direction D — E2EE WebDAV Sync, Performance & Offline Packaging**:
-  - **End-to-End Encrypted WebDAV Auto-Sync**: Optional sync passphrase encrypts remote payloads with **AES-256-GCM + PBKDF2-HMAC-SHA256** (100,000 iterations), paired with 4-second debounced background auto-sync and sync status tracking.
-  - **Virtualized Clipboard List, Glass Opacity & Live Diagnostics**: Virtualized master list renders thousands of clipboard items at 60fps; live panel opacity slider (`70%–100%`); real-time RSS memory (`MB`) and file-index duration telemetry in Settings & HUD.
-  - **Dual-Artifact Offline Release Pipeline**: Added Windows NSIS installer and portable ZIP packaging.
-- **Backup & Cross-Device Sync**:
-  - One-click JSON backup export/import (`.json` via native file dialog) for portable settings, custom redaction rules, web search engines, snippets, custom script commands, and pinned clipboard items.
-  - Built-in **WebDAV Push / Pull Sync** (supports Jianguoyun, Nextcloud, Synology, etc.) with idempotent merging and automatic runtime reload.
-- **Apple Design + Forged Obsidian Glass Redesign**:
-  - Upgraded to `840×560` translucent obsidian-ember glass with micro-grain texture, top specular catch-light, and crisp Light/Dark/System themes.
-  - Critically damped spring physics (`motion/react`) for the segmented mode switcher pill, gliding active list row highlight with left ember accent, origin-anchored context action popovers, and Apple-style toggle switches.
-  - Scroll-edge fade masks, optical typography (`tabular-nums`), and full `prefers-reduced-motion` / `prefers-reduced-transparency` / `prefers-contrast` accessibility support.
-- **Persistent File Index Snapshot & Live Watcher**:
-  - `file_index.cache` snapshot enables instant cold-start search across 130,000+ local files, backed by real-time `notify` filesystem watching.
-- **Custom Script Commands (Script Runner)**:
-  - Register PowerShell / CMD / Python scripts with silent execution (`CREATE_NO_WINDOW`) and inline stdout/stderr output inspection.
-- **Interactive Hotkey Recorder & Conflict Warnings**:
-  - Record custom global shortcuts directly in Settings with automatic conflict detection.
-- **Clipboard Inline Edit, Privacy Mask & Context Menu**:
-  - Inline edit text/code before pasting, privacy mask toggle for screen sharing, right-click menu, and one-click save to snippets.
+- **方向 A — Windows 深度联动**：
+  - **文件对话框路径直通（`Ctrl+G`）**：自动识别活动的 Windows「打开/保存」（`#32770`）对话框，一键跳转当前资源管理器路径，或在 Flinx 中搜到目标目录/项目后按 `Enter` 或右键「发送路径至文件对话框」直达。
+  - **IDE 最近项目（`p <关键词>`）**：本地只读扫描 **VS Code**、**Cursor**（`state.vscdb`）与 **JetBrains IDE**（`recentProjects.xml`），支持一键启动、终端打开与路径直通。
+  - **浏览器书签（`bm <关键词>`）**：本地解析 **Chrome**、**Edge**、**Brave** 书签 JSON，支持中文拼音模糊搜索。
+  - **实时窗口切换与轻量分屏（`w <关键词>`）**：快速检索并激活打开的 Windows 窗口，支持 `Shift+Enter` 置顶，以及左半屏 / 右半屏 / 居中 80% / 最大化 / 关闭窗口 / 结束进程。
+  - **系统指令与番茄钟/倒计时**：支持锁屏、熄屏、清空回收站、切换 Windows 深浅色、刷新 DNS、音量/静音，以及 25 分钟番茄钟和自由倒计时（`timer 10m 喝水`、`timer 30s`），顶栏实时显示倒计时并在到期时弹出系统通知。
+- **方向 B — 剪贴板 × 片段 × 文本展开工作流**：
+  - **全局文本自动展开（Text Expander）**：基于 Win32 底层键盘钩子（`WH_KEYBOARD_LL`），在任意应用中输入 `;触发词 + 空格/Tab` 自动展开片段，支持 `{{date}}`、`{{time}}`、`{{datetime}}`、`{{clipboard}}` 与 `{{cursor}}` 光标定位，并在 Flinx 及密码管理器中自动静默。
+  - **顺序粘贴栈（`Alt+Shift+V`）与剪贴板标签**：支持录制或手动加入多条内容形成先进先出（FIFO）粘贴队列，配合 SQLite 持久化标签与筛选胶囊高效管理历史。
+- **方向 C — 零前缀内联换算器与带参脚本**：
+  - **智能内联换算**：支持 Unix 时间戳与日期互转、纯 Rust 五段 **Cron 表达式解析**（中文摘要 + 未来 5 次执行时间）、**纯本地离线 JWT 解码**（Header/Payload 与过期检测）、进制转换（`255 to hex`、`0b1010`）、字节单位（`128mb to kb`）、CSS `px`/`rem` 及长度/重量/温度换算。
+  - **带参脚本命令**：支持 `{{arg}}`、`{{args}}`、`{{1}}..{{n}}` 动态传参（`<关键词> <参数>`）、实时命令预览、工作目录配置及 5 个内置开发者脚本预设（`ping`、`dns`、`curlhead`、`gitlog`、`bigfiles`）。
+- **方向 D — 端到端加密 WebDAV 同步、性能优化与双形态分发**：
+  - **端到端加密 WebDAV 自动同步**：填写可选同步口令后采用 **AES-256-GCM + PBKDF2-HMAC-SHA256**（100,000 次迭代）全程密文上传，支持修改后 4 秒防抖自动后台同步与状态追踪。
+  - **虚拟滚动剪贴板、面板透明度与实时诊断**：虚拟列表 60fps 流畅渲染数千条记录；支持面板透明度实时调节（`70%–100%`）；设置页与状态栏实时展示进程内存（MB）与全盘索引耗时。
+  - **离线双形态打包流水线**：支持产出 Windows NSIS 安装包与绿色便携 ZIP 包。
+- **备份与跨设备同步**：
+  - 一键导出/导入 JSON 备份（含便携设置、自定义脱敏规则、搜索引擎、片段、脚本命令及置顶剪贴板记录）。
+  - 内置 **WebDAV 推送/拉取同步**（支持坚果云、Nextcloud、群晖等），支持幂等合并与运行时自动重载。
+- **Apple Design + 黑曜石液态玻璃界面重设计**：
+  - 升级半透明黑曜石玻璃质感、微颗粒纹理、顶部高光与深色/浅色/跟随系统主题。
+  - 基于 `motion/react` 实现临界阻尼弹簧动画、模式切换滑块、活跃行高亮、锚点上下文菜单与 Apple 风格开关，并完整支持无障碍减动效/减透明/高对比度偏好。
+- **持久化文件索引快照与实时监听**：
+  - 通过 `file_index.cache` 快照实现 13 万+ 本地文件冷启动秒搜，配合 `notify` 实时监听文件变更。
+- **自定义脚本命令（Script Runner）**：
+  - 支持注册 PowerShell / CMD / Python 脚本，静默执行（`CREATE_NO_WINDOW`）并内联查看 stdout/stderr 输出。
+- **交互式全局快捷键录制与冲突检测**：
+  - 在设置页直接按键录制全局快捷键，并自动提示冲突项。
+- **剪贴板内联编辑、隐私遮罩与右键菜单**：
+  - 支持粘贴前内联编辑文本/代码、投屏隐私遮罩、右键菜单及一键存为快捷片段。
 
 ## [0.1.0] - 2026-12-27
 
-### Added
-- Initial Rust + Tauri v2 + React 19 release combining an instant Launcher (Pinyin + native Windows icons + multi-drive local file search + right-click/`Ctrl+K` action menu), Smart Clipboard with SQLite FTS5 & AI Redaction, and pure-Rust Media Processing + Windows WinRT Offline OCR.
+### 新增
+- 发布首个 Rust + Tauri v2 + React 19 版本，集成极速启动器（拼音模糊搜索 + Windows 原生图标 + 多盘本地文件搜索 + 右键/`Ctrl+K` 动作菜单）、基于 SQLite FTS5 与 AI 自动脱敏的智能剪贴板，以及纯 Rust 媒体处理与 Windows WinRT 离线 OCR。

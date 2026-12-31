@@ -25,4 +25,4 @@ bash scripts/build-macos.sh x86_64
 
 ## 平台差异
 
-没有启用全局文本展开钩子、Windows 窗口操作、系统控制、管理员启动或文件对话框跳转。手动片段保留。脚本使用 sh 和 PATH 可见的 python3，不把 PowerShell 或 CMD 脚本当作 sh 执行。当前项目已移除媒体盒和 OCR，也不请求录屏和输入监控权限。此版面向普通桌面分发，未申请 App Sandbox 特权。
+没有启用全局文本展开钩子、Windows 窗口操作、系统控制、管理员启动、文件对话框跳转、Everything (`es.exe`) 文件加速以及 Windows 本地截图 OCR / 二维码识别。手动片段、Script Filter 插件、代码全文检索 (`grep`) 与剪贴板增强均跨平台保留。脚本使用 sh 和 PATH 可见的 python3，不把 PowerShell 或 CMD 脚本当作 sh 执行。此版面向普通桌面分发，未申请 App Sandbox 特权。

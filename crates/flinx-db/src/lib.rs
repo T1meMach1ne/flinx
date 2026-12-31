@@ -56,6 +56,10 @@ pub struct UpsertSnippetInput {
     pub category: String,
 }
 
+fn default_script_mode() -> String {
+    "text".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptCommand {
     pub id: i64,
@@ -64,6 +68,8 @@ pub struct ScriptCommand {
     pub shell: String,
     pub script: String,
     pub working_dir: Option<String>,
+    #[serde(default = "default_script_mode")]
+    pub mode: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -76,6 +82,8 @@ pub struct UpsertScriptInput {
     pub shell: String,
     pub script: String,
     pub working_dir: Option<String>,
+    #[serde(default = "default_script_mode")]
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +247,21 @@ impl FlinxDb {
                  CREATE INDEX IF NOT EXISTS idx_clipboard_tag ON clipboard_items(tag);",
             )?;
         }
+
+        // Safe additive column migration for v0.3.0 Script Filter mode
+        let has_script_mode: bool = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(scripts)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            cols.iter().any(|c| c == "mode")
+        };
+        if !has_script_mode {
+            self.conn.execute_batch(
+                "ALTER TABLE scripts ADD COLUMN mode TEXT NOT NULL DEFAULT 'text';",
+            )?;
+        }
         Ok(())
     }
 
@@ -328,6 +351,7 @@ impl FlinxDb {
                     shell: shell.to_string(),
                     script: script.to_string(),
                     working_dir: None,
+                    mode: "text".to_string(),
                 });
             }
         }
@@ -836,13 +860,18 @@ impl FlinxDb {
             .working_dir
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty());
+        let mode = if input.mode.trim().eq_ignore_ascii_case("script_filter") {
+            "script_filter".to_string()
+        } else {
+            "text".to_string()
+        };
 
         let id = if let Some(existing_id) = input.id {
             self.conn.execute(
                 r#"
                 UPDATE scripts
-                SET title = ?1, keyword = ?2, shell = ?3, script = ?4, working_dir = ?5, updated_at = ?6
-                WHERE id = ?7
+                SET title = ?1, keyword = ?2, shell = ?3, script = ?4, working_dir = ?5, mode = ?6, updated_at = ?7
+                WHERE id = ?8
                 "#,
                 params![
                     input.title.trim(),
@@ -850,6 +879,7 @@ impl FlinxDb {
                     shell,
                     input.script,
                     working_dir,
+                    mode,
                     now,
                     existing_id
                 ],
@@ -858,17 +888,17 @@ impl FlinxDb {
         } else {
             self.conn.execute(
                 r#"
-                INSERT INTO scripts (title, keyword, shell, script, working_dir, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                INSERT INTO scripts (title, keyword, shell, script, working_dir, mode, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
                 "#,
-                params![input.title.trim(), keyword, shell, input.script, working_dir, now],
+                params![input.title.trim(), keyword, shell, input.script, working_dir, mode, now],
             )?;
             self.conn.last_insert_rowid()
         };
 
         let row = self.conn.query_row(
             r#"
-            SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+            SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
             FROM scripts WHERE id = ?1
             "#,
             params![id],
@@ -881,7 +911,7 @@ impl FlinxDb {
         let mut out = Vec::new();
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+            SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
             FROM scripts
             ORDER BY updated_at DESC
             "#,
@@ -897,7 +927,7 @@ impl FlinxDb {
         self.conn
             .query_row(
                 r#"
-                SELECT id, title, keyword, shell, script, working_dir, created_at, updated_at
+                SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
                 FROM scripts WHERE id = ?1
                 "#,
                 params![id],
@@ -1028,6 +1058,7 @@ impl FlinxDb {
                 shell: sc.shell.clone(),
                 script: sc.script.clone(),
                 working_dir: sc.working_dir.clone(),
+                mode: sc.mode.clone(),
             })?;
             scripts_merged += 1;
         }
@@ -1070,8 +1101,9 @@ fn row_to_script(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScriptCommand> {
         shell: r.get(3)?,
         script: r.get(4)?,
         working_dir: r.get(5)?,
-        created_at: r.get(6)?,
-        updated_at: r.get(7)?,
+        mode: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
     })
 }
 

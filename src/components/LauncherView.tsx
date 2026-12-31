@@ -46,291 +46,37 @@ import {
   X,
 } from "lucide-react";
 import type {
-  AppEntry,
-  BookmarkEntry,
-  FileEntry,
   FilePreview,
-  GitProject,
-  IdeProject,
   LauncherSearchResult,
-  ParsedTimerSpec,
   PortInfo,
-  ProcessEntry,
   QuickUtilityResult,
-  ScriptCommand,
+  ScriptFilterResult,
   ScriptPreset,
   ScriptRunResult,
-  Snippet,
-  SystemCommandEntry,
-  TransformAction,
-  WindowEntry,
 } from "../types/flinx";
 
-import type { FileAction } from "./QuickActions";
 import { type Tool, toolLabels, webAddress } from "./textCommands";
-
-interface LauncherViewProps {
-  onTool: (tool: Tool, value?: string) => void;
-  onFileAction: (path: string, action: FileAction) => void;
-  query: string;
-  onSetQuery: (next: string) => void;
-  onNotify: (msg: string) => void;
-}
-
-type BuiltinCmd = {
-  id: string;
-  title: string;
-  subtitle: string;
-  keywords: string;
-  icon: "uuid" | "ts" | "pwd" | "ip" | "ports" | "processes" | "new_snippet" | "new_script" | "refresh" | "transform";
-  transform?: TransformAction;
-  tool?: Tool;
-  url?: string;
-};
-
-const TEXT_ACTIONS: [TransformAction, string, string][] = [
-  ["json_pretty", "JSON 格式化", "json pretty format 美化"],
-  ["json_minify", "JSON 压缩", "json min minify compact"],
-  ["base64_encode", "Base64 编码", "base64 b64 encode"],
-  ["base64_decode", "Base64 解码", "base64 b64 decode"],
-  ["url_encode", "URL 编码", "url encode 网址"],
-  ["url_decode", "URL 解码", "url decode 网址"],
-  ["trim_lines", "逐行去空白", "trim 清理 空格"],
-  ["unique_lines", "按行去重", "uniq unique dedup 去重 重复行"],
-  ["remove_blank_lines", "删除空行", "blank 空行 清理"],
-  ["uppercase", "转为大写", "upper uppercase"],
-  ["lowercase", "转为小写", "lower lowercase"],
-  ["sha256", "SHA-256 摘要", "sha256 hash"],
-  ["timestamp_to_date", "时间戳转日期", "timestamp date"],
-  ["date_to_timestamp", "日期转时间戳", "date timestamp"],
-];
-
-const BUILTIN_COMMANDS: BuiltinCmd[] = [
-  {
-    id: "uuid",
-    title: "生成 UUID v4",
-    subtitle: "随机 128-bit 唯一标识并复制",
-    keywords: "uuid guid id 随机",
-    icon: "uuid",
-  },
-  {
-    id: "ts",
-    title: "当前 Unix 时间戳",
-    subtitle: "获取秒/毫秒时间戳并复制",
-    keywords: "timestamp ts now time 时间戳",
-    icon: "ts",
-  },
-  {
-    id: "pwd",
-    title: "生成 20 位强密码",
-    subtitle: "CSPRNG 随机密码并复制",
-    keywords: "password pwd pass 密码",
-    icon: "pwd",
-  },
-  {
-    id: "ip",
-    title: "查看本机局域网 IP",
-    subtitle: "获取当前活动网卡 IPv4 并复制",
-    keywords: "ip myip network 本机",
-    icon: "ip",
-  },
-  {
-    id: "ports",
-    title: "查看本地监听端口",
-    subtitle: "输入 :3000 可快速过滤并结束进程",
-    keywords: "port ports netstat 端口 进程 kill",
-    icon: "ports",
-  },
-  {
-    id: "processes",
-    title: "进程管理与内存排行 (ps / kill)",
-    subtitle: "输入 ps 或 kill <名称> 按内存排序，确认后终止进程",
-    keywords: "ps proc kill task process memory 进程 内存 杀进程",
-    icon: "processes",
-  },
-  {
-    id: "new_snippet",
-    title: "新建快捷片段 / 全局自动展开词",
-    subtitle: "支持 {{date}} {{uuid}} {{clipboard}} {{cursor}} 与全局 ;展开",
-    keywords: "snippet template prompt expander 新建 片段 自动展开",
-    icon: "new_snippet",
-  },
-  {
-    id: "new_script",
-    title: "新建自定义脚本命令（支持 {{arg}} 传参）",
-    subtitle: isMac ? "Shell / Python 3" : "注册 PowerShell / CMD / Python 命令并一键套用开发者预设",
-    keywords: "script command shell powershell python 新建 脚本 参数",
-    icon: "new_script",
-  },
-  {
-    id: "refresh",
-    title: "刷新应用、IDE、书签与全盘文件索引",
-    subtitle: "重新扫描应用、VS Code/Cursor/JetBrains、浏览器书签与全盘文件",
-    keywords: "refresh reload reindex 刷新 索引",
-    icon: "refresh",
-  },
-];
-
-type UnifiedItem =
-  | { kind: "timer"; id: string; section: string; score: number; data: ParsedTimerSpec }
-  | { kind: "utility"; id: string; section: string; score: number; data: QuickUtilityResult }
-  | { kind: "port"; id: string; section: string; score: number; data: PortInfo }
-  | { kind: "process"; id: string; section: string; score: number; data: ProcessEntry }
-  | { kind: "window"; id: string; section: string; score: number; data: WindowEntry }
-  | { kind: "syscmd"; id: string; section: string; score: number; data: SystemCommandEntry }
-  | { kind: "app"; id: string; section: string; score: number; data: AppEntry }
-  | { kind: "ide"; id: string; section: string; score: number; data: IdeProject }
-  | { kind: "project"; id: string; section: string; score: number; data: GitProject }
-  | { kind: "bookmark"; id: string; section: string; score: number; data: BookmarkEntry }
-  | { kind: "file"; id: string; section: string; score: number; data: FileEntry }
-  | { kind: "snippet"; id: string; section: string; score: number; data: Snippet }
-  | { kind: "script"; id: string; section: string; score: number; data: ScriptCommand }
-  | { kind: "builtin"; id: string; section: string; score: number; data: BuiltinCmd }
-  | {
-      kind: "web";
-      id: string;
-      section: string;
-      score: number;
-      engineName: string;
-      query: string;
-      url: string;
-    };
-
-interface ContextAction {
-  id: string;
-  label: string;
-  shortcut?: string;
-  danger?: boolean;
-  icon: typeof Copy;
-  run: () => void | Promise<void>;
-}
+import { ActionMenu } from "./launcher/ActionMenu";
+import { ScriptFilterPanel } from "./launcher/ScriptFilterPanel";
+import {
+  HighlightedText,
+  appMonogram,
+  fileExtBadge,
+  formatMemoryMb,
+  monogramHue,
+  parentDirectoryQuery,
+  parsePathBreadcrumbs,
+} from "./launcher/helpers";
+import { PreviewPane } from "./launcher/PreviewPane";
+import {
+  BUILTIN_COMMANDS,
+  TEXT_ACTIONS,
+  type ContextAction,
+  type LauncherViewProps,
+  type UnifiedItem,
+} from "./launcher/types";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-
-function HighlightedText({ text, indices }: { text: string; indices?: number[] }) {
-  if (!indices || indices.length === 0) {
-    return <>{text}</>;
-  }
-  const set = new Set(indices);
-  return (
-    <>
-      {Array.from(text).map((ch, i) =>
-        set.has(i) ? (
-          <span key={i} className="font-semibold text-amber-300">
-            {ch}
-          </span>
-        ) : (
-          <span key={i}>{ch}</span>
-        )
-      )}
-    </>
-  );
-}
-
-function appMonogram(name: string): string {
-  const words = name.trim().split(/[\s\-_]+/).filter(Boolean);
-  if (words.length >= 2) {
-    return (words[0][0] + words[1][0]).toUpperCase();
-  }
-  return name.trim().slice(0, 2).toUpperCase();
-}
-
-function monogramHue(name: string): string {
-  const palette = [
-    "from-amber-400/25 to-orange-500/20 text-amber-300 border-amber-500/30",
-    "from-sky-400/25 to-blue-500/20 text-sky-300 border-sky-500/30",
-    "from-emerald-400/25 to-teal-500/20 text-emerald-300 border-emerald-500/30",
-    "from-rose-400/25 to-pink-500/20 text-rose-300 border-rose-500/30",
-    "from-violet-400/25 to-indigo-500/20 text-violet-300 border-violet-500/30",
-  ];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
-  return palette[Math.abs(hash) % palette.length];
-}
-
-function fileExtBadge(name: string): { label: string; color: string } | null {
-  const idx = name.lastIndexOf(".");
-  if (idx <= 0 || idx === name.length - 1) return null;
-  const ext = name.slice(idx + 1).toLowerCase();
-  if (["rs", "toml"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-orange-300 bg-orange-500/15 border-orange-500/30" };
-  if (["ts", "tsx", "js", "jsx"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-sky-300 bg-sky-500/15 border-sky-500/30" };
-  if (["json", "yaml", "yml", "xml"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-amber-300 bg-amber-500/15 border-amber-500/30" };
-  if (["md", "txt", "log"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-zinc-300 bg-white/8 border-white/15" };
-  if (["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-rose-300 bg-rose-500/15 border-rose-500/30" };
-  if (["png", "jpg", "jpeg", "webp", "svg", "gif"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-emerald-300 bg-emerald-500/15 border-emerald-500/30" };
-  if (["zip", "7z", "rar", "tar", "gz"].includes(ext))
-    return { label: ext.toUpperCase(), color: "text-violet-300 bg-violet-500/15 border-violet-500/30" };
-  if (ext.length <= 4)
-    return { label: ext.toUpperCase(), color: "text-zinc-400 bg-white/6 border-white/10" };
-  return null;
-}
-
-function formatMemoryMb(mb: number): string {
-  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function formatModifiedTime(ms?: number | null): string | null {
-  if (!ms) return null;
-  const d = new Date(ms);
-  if (Number.isNaN(d.getTime())) return null;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function parsePathBreadcrumbs(raw: string): { label: string; target: string }[] | null {
-  const trimmed = raw.trim();
-  if (isMac) {
-    const root = trimmed.startsWith("~/") ? "~/" : trimmed.startsWith("/") ? "/" : null;
-    if (!root) return null;
-    const crumbs = [{ label: root, target: root }];
-    let path = root;
-    for (const label of trimmed.slice(root.length).split("/").slice(0, -1).filter(Boolean)) {
-      path += label + "/";
-      crumbs.push({ label, target: path });
-    }
-    return crumbs;
-  }
-  if (!/^[a-zA-Z]:[\\/]/.test(trimmed)) return null;
-  const normalized = trimmed.replace(/\//g, "\\");
-  const lastSep = normalized.lastIndexOf("\\");
-  const dirPart = lastSep >= 2 ? normalized.slice(0, lastSep + 1) : `${normalized.slice(0, 2)}\\`;
-  const parts = dirPart.split("\\").filter(Boolean);
-  if (parts.length === 0) return null;
-  const crumbs: { label: string; target: string }[] = [];
-  let acc = "";
-  for (let i = 0; i < parts.length; i++) {
-    acc = i === 0 ? `${parts[0]}\\` : `${acc}${parts[i]}\\`;
-    crumbs.push({ label: parts[i], target: acc });
-  }
-  return crumbs;
-}
-
-function parentDirectoryQuery(raw: string): string | null {
-  const crumbs = parsePathBreadcrumbs(raw);
-  if (!crumbs) return null;
-  if (isMac) return crumbs.at(raw.trim().endsWith("/") ? -2 : -1)?.target ?? null;
-  if (crumbs.length <= 1) return null;
-  const normalized = raw.trim().replace(/\//g, "\\");
-  // If user has typed a filter after trailing `\`, first clear filter to current dir; otherwise step up.
-  if (!normalized.endsWith("\\")) {
-    return crumbs[crumbs.length - 1].target;
-  }
-  return crumbs[crumbs.length - 2].target;
-}
 
 export default function LauncherView({ query, onSetQuery, onNotify, onFileAction, onTool }: LauncherViewProps) {
   const [data, setData] = useState<LauncherSearchResult | null>(null);
@@ -353,12 +99,17 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   const [scriptTitle, setScriptTitle] = useState("");
   const [scriptKeyword, setScriptKeyword] = useState("");
   const [scriptShell, setScriptShell] = useState(isMac ? "sh" : "powershell");
+  const [scriptMode, setScriptMode] = useState<"text" | "script_filter">("text");
   const [scriptWorkDir, setScriptWorkDir] = useState("");
   const [scriptBody, setScriptBody] = useState("");
   const [scriptPresets, setScriptPresets] = useState<ScriptPreset[]>([]);
   const [scriptOutput, setScriptOutput] = useState<{
     title: string;
     result: ScriptRunResult;
+  } | null>(null);
+  const [scriptFilterOutput, setScriptFilterOutput] = useState<{
+    title: string;
+    result: ScriptFilterResult;
   } | null>(null);
   const [runningScript, setRunningScript] = useState(false);
   const [lastGenerated, setLastGenerated] = useState<QuickUtilityResult | null>(null);
@@ -464,6 +215,15 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     }
 
     if (data) {
+      for (const hit of data.grep_matches ?? []) {
+        list.push({
+          kind: "grep",
+          id: `grep-${hit.path}-${hit.line_number}-${hit.match_start}`,
+          section: "代码全文检索",
+          score: 1200,
+          data: hit,
+        });
+      }
       if (data.timer_spec) {
         list.push({
           kind: "timer",
@@ -663,6 +423,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       q.startsWith("bm ") ||
       q === "p" ||
       q.startsWith("p ") ||
+      q.startsWith("grep ") ||
       q.startsWith("f ") ||
       q.startsWith("file ") ||
       /^[a-z]:/i.test(q);
@@ -894,17 +655,29 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             setRunningScript(true);
             onNotify(`正在执行「${item.data.title}」...`);
             try {
-              const result = await invoke<ScriptRunResult>("execute_script", {
-                id: item.data.id,
-                args: item.data.args ?? null,
-                query: qOpt,
-              });
-              setScriptOutput({ title: item.data.title, result });
-              onNotify(
-                result.exit_code === 0
-                  ? `执行完成 (${result.duration_ms}ms)`
-                  : `脚本退出码 ${result.exit_code}`
-              );
+              if (item.data.mode === "script_filter") {
+                const result = await invoke<ScriptFilterResult>("run_script_filter", {
+                  id: item.data.id,
+                  args: item.data.args ?? null,
+                  query: qOpt,
+                });
+                setScriptOutput(null);
+                setScriptFilterOutput({ title: item.data.title, result });
+                onNotify(`插件返回 ${result.items.length} 条结果 (${result.duration_ms}ms)`);
+              } else {
+                const result = await invoke<ScriptRunResult>("execute_script", {
+                  id: item.data.id,
+                  args: item.data.args ?? null,
+                  query: qOpt,
+                });
+                setScriptFilterOutput(null);
+                setScriptOutput({ title: item.data.title, result });
+                onNotify(
+                  result.exit_code === 0
+                    ? `执行完成 (${result.duration_ms}ms)`
+                    : `脚本退出码 ${result.exit_code}`
+                );
+              }
             } finally {
               setRunningScript(false);
             }
@@ -955,16 +728,34 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               setScriptTitle("");
               setScriptKeyword("");
               setScriptShell(isMac ? "sh" : "powershell");
+              setScriptMode("text");
               setScriptWorkDir("");
               setScriptBody("");
               setShowSnippetForm(false);
               setShowScriptForm(true);
+            } else if (id === "screen_ocr") {
+              await invoke("capture_screen_quick_action", { qr: false });
+            } else if (id === "screen_qr") {
+              await invoke("capture_screen_quick_action", { qr: true });
             } else if (id === "refresh") {
               const [appsCount, projCount] = await invoke<[number, number]>(
                 "refresh_launcher_index"
               );
               onNotify(`索引已刷新：${appsCount} 应用 · ${projCount} 项目，后台正在更新全盘文件`);
               fetchLauncher();
+            }
+            break;
+          }
+          case "grep": {
+            if (secondary) {
+              await invoke("open_in_vscode", { path: item.data.path });
+              onNotify(`正在用 VS Code 打开 ${item.data.file_name}`);
+            } else {
+              await invoke("open_file_entry", {
+                path: item.data.path,
+                reveal: false,
+                query: qOpt,
+              });
             }
             break;
           }
@@ -1384,6 +1175,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                 setScriptTitle(item.data.title);
                 setScriptKeyword(item.data.keyword ?? "");
                 setScriptShell(item.data.shell);
+                setScriptMode(item.data.mode === "script_filter" ? "script_filter" : "text");
                 setScriptWorkDir(item.data.working_dir ?? "");
                 setScriptBody(item.data.script);
                 setShowSnippetForm(false);
@@ -1406,6 +1198,43 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                 onNotify(`已删除脚本「${item.data.title}」`);
                 fetchLauncher();
               },
+            },
+          ];
+
+        case "grep":
+          return [
+            {
+              id: "open_grep",
+              label: "打开文件",
+              shortcut: "Enter",
+              icon: ExternalLink,
+              run: () => executeItem(item, false),
+            },
+            {
+              id: "vscode_grep",
+              label: "用 VS Code 打开",
+              shortcut: "Shift+Enter",
+              icon: Code2,
+              run: () => executeItem(item, true),
+            },
+            {
+              id: "preview_grep",
+              label: previewOpen ? "关闭原地预览" : "原地预览并高亮命中行",
+              shortcut: `${primary}+P`,
+              icon: Eye,
+              run: () => setPreviewOpen((v) => !v),
+            },
+            {
+              id: "copy_grep_line",
+              label: "复制命中代码行",
+              icon: Copy,
+              run: () => copyValue(item.data.line_text, "代码行"),
+            },
+            {
+              id: "copy_grep_path",
+              label: "复制文件路径",
+              icon: Copy,
+              run: () => copyValue(`${item.data.path}:${item.data.line_number}`, "路径与行号"),
             },
           ];
 
@@ -1709,11 +1538,13 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           shell: scriptShell,
           script: scriptBody,
           working_dir: scriptWorkDir.trim() || null,
+          mode: scriptMode,
         },
       });
       setEditingScriptId(null);
       setScriptTitle("");
       setScriptKeyword("");
+      setScriptMode("text");
       setScriptWorkDir("");
       setScriptBody("");
       setShowScriptForm(false);
@@ -1757,6 +1588,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     if (!activeItem) return null;
     if (
       activeItem.kind === "file" ||
+      activeItem.kind === "grep" ||
       activeItem.kind === "project" ||
       activeItem.kind === "ide"
     ) {
@@ -1829,6 +1661,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           primary: data?.active_file_dialog ? "↵ 跳转至文件对话框" : "↵ 打开",
           secondary: activeItem.data.is_dir ? "→ 钻取 · ⇧↵ 定位" : "⇧↵ 定位文件夹",
         };
+      case "grep":
+        return { primary: "↵ 打开文件", secondary: "⇧↵ VS Code 打开 · Ctrl+P 高亮预览" };
       case "snippet":
         return { primary: "↵ 展开粘贴", secondary: "⇧↵ 仅复制" };
       case "script":
@@ -1945,6 +1779,15 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       )}
 
       {/* Inline Custom Script Creation / Edit Drawer with Presets & Working Dir */}
+      {scriptFilterOutput && (
+        <ScriptFilterPanel
+          title={scriptFilterOutput.title}
+          result={scriptFilterOutput.result}
+          onClose={() => setScriptFilterOutput(null)}
+          onNotify={onNotify}
+        />
+      )}
+
       {showScriptForm && (
         <div className="border-b border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-emerald-200">
@@ -1974,6 +1817,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                     setScriptTitle(pr.title);
                     setScriptKeyword(pr.keyword);
                     setScriptShell(pr.shell);
+                    setScriptMode(pr.mode === "script_filter" ? "script_filter" : "text");
                     setScriptBody(pr.script);
                   }}
                   className="rounded-md border border-emerald-500/25 bg-black/35 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
@@ -2017,6 +1861,38 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               placeholder="工作目录（可选）"
               className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
             />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-300">
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-400">输出模式：</span>
+              <button
+                type="button"
+                onClick={() => setScriptMode("text")}
+                className={`rounded-md px-2 py-0.5 ${
+                  scriptMode === "text"
+                    ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40"
+                    : "bg-white/5 text-zinc-400 hover:bg-white/10"
+                }`}
+              >
+                纯文本输出
+              </button>
+              <button
+                type="button"
+                onClick={() => setScriptMode("script_filter")}
+                className={`rounded-md px-2 py-0.5 ${
+                  scriptMode === "script_filter"
+                    ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40"
+                    : "bg-white/5 text-zinc-400 hover:bg-white/10"
+                }`}
+              >
+                Script Filter 插件 (JSON 列表)
+              </button>
+            </div>
+            {scriptMode === "script_filter" && (
+              <span className="truncate font-mono text-[11px] text-zinc-400">
+                stdout 输出 {`{"items":[{"title","subtitle","arg","action"}]}`}
+              </span>
+            )}
           </div>
           <textarea
             value={scriptBody}
@@ -2130,6 +2006,17 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                 </button>
               </div>
             ))}
+            {pathBreadcrumbs.length > 0 && !query.includes(" grep ") && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSetQuery(`${pathBreadcrumbs[pathBreadcrumbs.length - 1].target} grep `)
+                }
+                className="flinx-pressable ml-auto shrink-0 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
+              >
+                在此目录 grep
+              </button>
+            )}
           </div>
           <span className="shrink-0 font-mono text-[11px] text-zinc-500">→ 钻取 · {isMac ? "⌥" : "Alt"}+← 返回</span>
         </div>
@@ -2615,6 +2502,30 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                       </>
                     )}
 
+                    {item.kind === "grep" && (
+                      <>
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12">
+                          <FileCode2 className="h-4 w-4 text-amber-300" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-medium text-zinc-100">
+                              {item.data.file_name}
+                            </span>
+                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[11px] text-amber-300 tabular-nums">
+                              :{item.data.line_number}
+                            </span>
+                            <span className="truncate font-mono text-[11px] text-zinc-500">
+                              {item.data.rel_path}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-xs text-zinc-300">
+                            {item.data.line_text}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
                     {item.kind === "web" && (
                       <>
                         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
@@ -2678,253 +2589,34 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       </div>
 
       {/* Inline Quick Preview Side Pane (Ctrl+P) */}
-      <AnimatePresence initial={false}>
-        {previewOpen && canPreviewActive && activeItem && (
-          <motion.aside
-            initial={{ opacity: 0, width: 0 }}
-            animate={{ opacity: 1, width: "44%" }}
-            exit={{ opacity: 0, width: 0 }}
-            transition={{ type: "spring", bounce: 0, duration: 0.24 }}
-            className="flex h-full shrink-0 flex-col overflow-hidden border-l border-white/[0.08] bg-black/25"
-          >
-            {previewTargetPath ? (
-              <div className="flex h-full min-w-0 flex-col p-3 gap-2">
-                <div className="flex items-start justify-between gap-2 border-b border-white/[0.07] pb-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-medium text-zinc-100">
-                        {previewData?.name ?? previewTargetPath.split(/[\\/]/).pop()}
-                      </span>
-                      {previewData?.language && (
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
-                          {previewData.language}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400 tabular-nums">
-                      {previewData && !previewData.is_dir && (
-                        <span>{formatFileSize(previewData.size_bytes)}</span>
-                      )}
-                      {previewData?.is_dir && previewData.dir_total_count != null && (
-                        <span>共 {previewData.dir_total_count} 项</span>
-                      )}
-                      {previewData?.line_count != null && (
-                        <>
-                          <span className="opacity-40">·</span>
-                          <span>
-                            {previewData.line_count}
-                            {previewData.truncated ? "+" : ""} 行
-                          </span>
-                        </>
-                      )}
-                      {previewData?.image_width && previewData?.image_height && (
-                        <>
-                          <span className="opacity-40">·</span>
-                          <span>
-                            {previewData.image_width}×{previewData.image_height}
-                          </span>
-                        </>
-                      )}
-                      {formatModifiedTime(previewData?.modified_at) && (
-                        <>
-                          <span className="opacity-40">·</span>
-                          <span>{formatModifiedTime(previewData?.modified_at)}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {previewData?.kind === "text" && previewData.text_content && (
-                      <button
-                        type="button"
-                        onClick={() => copyValue(previewData.text_content!, "预览内容")}
-                        title="复制预览文本"
-                        className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setPreviewOpen(false)}
-                      title={`关闭预览 (${primary}+P)`}
-                      className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {previewLoading ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
-                    正在读取预览...
-                  </div>
-                ) : previewError ? (
-                  <div className="flex flex-1 items-center justify-center px-3 text-center text-xs text-zinc-500">
-                    无法预览：{previewError}
-                  </div>
-                ) : previewData?.kind === "text" ? (
-                  <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-                    <pre className="min-h-0 flex-1 overflow-auto whitespace-pre rounded-xl border border-white/[0.07] bg-black/40 p-2.5 font-mono text-xs leading-relaxed text-zinc-200 select-text">
-                      {(previewData.text_content ?? "").split("\n").map((line, i) => (
-                        <div key={i} className="flex gap-2.5">
-                          <span className="w-6 shrink-0 select-none text-right text-zinc-600 tabular-nums">
-                            {i + 1}
-                          </span>
-                          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
-                            {line || " "}
-                          </span>
-                        </div>
-                      ))}
-                    </pre>
-                    {previewData.truncated && (
-                      <div className="text-[11px] text-zinc-500">
-                        已截取前 120 行 / 32 KB · 按 Enter 用默认程序打开完整文件
-                      </div>
-                    )}
-                  </div>
-                ) : previewData?.kind === "image" && previewData.image_data_url ? (
-                  <div className="flex flex-1 items-center justify-center rounded-xl border border-white/[0.07] bg-black/35 p-3">
-                    <img
-                      src={previewData.image_data_url}
-                      alt={previewData.name}
-                      className="max-h-full max-w-full rounded-lg object-contain shadow-md"
-                    />
-                  </div>
-                ) : previewData?.kind === "dir" ? (
-                  <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto rounded-xl border border-white/[0.07] bg-black/30 p-2">
-                    {previewData.dir_entries.length === 0 ? (
-                      <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
-                        空目录
-                      </div>
-                    ) : (
-                      previewData.dir_entries.map((entry) => {
-                        const isSubDir = entry.endsWith("/");
-                        const cleanName = isSubDir ? entry.slice(0, -1) : entry;
-                        const fullPath = directoryQuery(previewData.path) + cleanName;
-                        return (
-                          <button
-                            key={entry}
-                            type="button"
-                            onClick={() => {
-                              if (isSubDir) {
-                                onSetQuery(directoryQuery(fullPath));
-                              } else {
-                                invoke("open_file_entry", {
-                                  path: fullPath,
-                                  reveal: false,
-                                  query: null,
-                                }).catch((e) => onNotify(String(e)));
-                              }
-                            }}
-                            className="flinx-pressable flex items-center gap-2 rounded-lg px-2 py-1 text-left text-xs text-zinc-300 hover:bg-white/8 hover:text-zinc-100"
-                          >
-                            {isSubDir ? (
-                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                            ) : (
-                              <File className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                            )}
-                            <span className="truncate font-mono">{cleanName}</span>
-                          </button>
-                        );
-                      })
-                    )}
-                    {previewData.truncated && (
-                      <div className="px-2 pt-1 text-[11px] text-zinc-500">
-                        仅展示前 24 项 · 按 → 钻取全部内容
-                      </div>
-                    )}
-                  </div>
-                ) : previewData?.kind === "binary" ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-black/30 p-4 text-center">
-                    <File className="h-8 w-8 text-zinc-500" />
-                    <div className="text-xs font-medium text-zinc-300">
-                      二进制文件，不支持文本预览
-                    </div>
-                    <div className="break-all font-mono text-[11px] text-zinc-500">
-                      {previewData.path}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : activeItem.kind === "snippet" || activeItem.kind === "script" ? (
-              <div className="flex h-full min-w-0 flex-col gap-2 p-3">
-                <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
-                  <span className="truncate text-sm font-medium text-zinc-100">
-                    {activeItem.data.title}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewOpen(false)}
-                    title={`关闭预览 (${primary}+P)`}
-                    className="flinx-pressable rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/[0.07] bg-black/40 p-2.5 font-mono text-xs leading-relaxed text-zinc-200 select-text">
-                  {activeItem.kind === "snippet"
-                    ? activeItem.data.body
-                    : activeItem.data.rendered_preview ?? activeItem.data.script}
-                </pre>
-              </div>
-            ) : null}
-          </motion.aside>
-        )}
-      </AnimatePresence>
+      <PreviewPane
+        open={previewOpen}
+        canPreview={canPreviewActive}
+        activeItem={activeItem}
+        previewTargetPath={previewTargetPath}
+        previewData={previewData}
+        previewLoading={previewLoading}
+        previewError={previewError}
+        highlightLine={activeItem?.kind === "grep" ? activeItem.data.line_number : null}
+        onClose={() => setPreviewOpen(false)}
+        onCopyValue={copyValue}
+        onSetQuery={onSetQuery}
+        onNotify={onNotify}
+      />
       </div>
 
       {/* Floating Right-Click / Ctrl+K Context Action Menu */}
-      <AnimatePresence>
-        {menuState && menuActions.length > 0 && (
-          <motion.div
-            key={`${menuState.item.id}-${menuState.x}-${menuState.y}`}
-            initial={{ opacity: 0, scale: 0.92, filter: "blur(6px)" }}
-            animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-            exit={{ opacity: 0, scale: 0.94, filter: "blur(4px)", pointerEvents: "none" }}
-            transition={{ type: "spring", bounce: 0, duration: 0.22 }}
-            style={{ left: menuState.x, top: menuState.y, transformOrigin: menuState.origin }}
-            onClick={(e) => e.stopPropagation()}
-            className="flinx-glass-popover fixed z-50 w-[244px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl p-1.5"
-          >
-            {menuActions.map((act, idx) => {
-              const Icon = act.icon;
-              const active = idx === menuState.activeActionIdx;
-              return (
-                <button
-                  key={act.id}
-                  onMouseEnter={() =>
-                    setMenuState((prev) => (prev ? { ...prev, activeActionIdx: idx } : null))
-                  }
-                  onClick={() => {
-                    setMenuState(null);
-                    act.run();
-                  }}
-                  className={`flinx-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                    active
-                      ? act.danger
-                        ? "bg-red-500/20 text-red-200"
-                        : "bg-amber-500/18 text-amber-100"
-                      : act.danger
-                      ? "text-red-300/90 hover:bg-red-500/15"
-                      : "text-zinc-200 hover:bg-white/8"
-                  }`}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                    <span className="truncate">{act.label}</span>
-                  </span>
-                  {act.shortcut && (
-                    <span className="shrink-0 font-mono text-xs text-zinc-400">
-                      {act.shortcut}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <ActionMenu
+        menuState={menuState}
+        menuActions={menuActions}
+        onHoverAction={(idx) =>
+          setMenuState((prev) => (prev ? { ...prev, activeActionIdx: idx } : null))
+        }
+        onSelectAction={(act) => {
+          setMenuState(null);
+          act.run();
+        }}
+      />
 
       {/* Single Unified Contextual HUD Footer */}
       <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-400">
@@ -2972,6 +2664,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           <span>bm 书签</span>
           <span className="opacity-40">·</span>
           <span>f 文件</span>
+          <span className="opacity-40">·</span>
+          <span>grep 代码</span>
           <span className="opacity-40">·</span>
           <span>{isMac ? "~/ 目录" : "Ctrl+G 跳转"}</span>
         </div>

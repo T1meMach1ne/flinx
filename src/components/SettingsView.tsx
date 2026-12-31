@@ -981,6 +981,35 @@ export default function SettingsView({
                   className="w-full rounded-xl border border-white/10 bg-black/40 p-2 font-mono text-xs text-zinc-200 focus:border-amber-500/50 focus:outline-none"
                 />
               </label>
+              {!isMac && (
+                <div className="space-y-2 rounded-xl border border-white/8 bg-black/25 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-zinc-200">
+                        Everything (es.exe) 极速全盘文件搜索
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        开启后 `f` 文件搜索优先调用 Everything CLI，未检测到时自动回退内置索引
+                      </div>
+                    </div>
+                    <AppleSwitch
+                      label="启用 Everything 加速"
+                      checked={settings.everything_enabled ?? false}
+                      onChange={(v) => setSettings({ ...settings, everything_enabled: v })}
+                    />
+                  </div>
+                  {settings.everything_enabled && (
+                    <input
+                      value={settings.everything_cli_path ?? ""}
+                      onChange={(e) =>
+                        setSettings({ ...settings, everything_cli_path: e.target.value })
+                      }
+                      placeholder="可选：es.exe 完整路径（留空自动在 PATH 与默认安装目录查找）"
+                      className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
+                    />
+                  )}
+                </div>
+              )}
             </section>
 
             <section className="space-y-3 py-4">
