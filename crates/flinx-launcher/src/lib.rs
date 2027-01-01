@@ -5,6 +5,7 @@ pub mod everything;
 pub mod file_index;
 pub mod grep;
 pub mod math;
+pub mod plugins;
 pub mod preview;
 pub mod script_filter;
 pub mod system_ops;
@@ -16,6 +17,7 @@ pub(crate) use file_index::{browse_directory_path, direct_path};
 pub use grep::{grep_in_roots, GrepMatch};
 pub use math::eval_math_expression;
 pub(crate) use math::format_number;
+pub use plugins::{load_local_plugins, LocalPlugin, PluginManifest};
 pub use preview::preview_file;
 pub use script_filter::{
     execute_script_filter, parse_script_filter_output, ScriptFilterItem, ScriptFilterResult,
@@ -1115,6 +1117,7 @@ mod tests {
 
         // 5. Parameterized script substitution
         assert!(script_expects_args("ping -n 4 {{arg}}"));
+        assert!(script_expects_args("echo {{query}}"));
         assert_eq!(
             substitute_script_args("ping -n {{1}} {{2}}", "4 8.8.8.8"),
             "ping -n 4 8.8.8.8"
@@ -1123,6 +1126,18 @@ mod tests {
             substitute_script_args("ping -n 4 {{arg}}", "github.com"),
             "ping -n 4 github.com"
         );
+        assert_eq!(
+            substitute_script_args("q='{{query}}' a='{{arg}}'", "hello"),
+            "q='hello' a='hello'"
+        );
+        assert_eq!(
+            substitute_script_args("q='{{query}}' a='{{arg}}' s='{{args}}'", "   "),
+            "q='' a='' s=''"
+        );
+        let presets = script_presets();
+        assert!(presets.iter().any(|p| p.keyword == "ssh" && p.mode == "script_filter"));
+        assert!(presets.iter().any(|p| p.keyword == "gitb" && p.mode == "script_filter"));
+        assert!(presets.iter().any(|p| p.keyword == "dockerps" && p.mode == "script_filter"));
 
         // 6. Timer query parsing (including Unicode safety) & system commands search
         let t = parse_timer_query("timer 15m 喝水").expect("timer parse");

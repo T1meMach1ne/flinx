@@ -14,6 +14,12 @@ pub struct ScriptFilterItem {
     pub action: String,
     #[serde(default)]
     pub badge: Option<String>,
+    #[serde(default)]
+    pub secondary_action: Option<String>,
+    #[serde(default)]
+    pub secondary_arg: Option<String>,
+    #[serde(default)]
+    pub secondary_label: Option<String>,
 }
 
 fn default_filter_action() -> String {
@@ -93,6 +99,22 @@ pub fn parse_script_filter_output(stdout: &str) -> Result<Vec<ScriptFilterItem>,
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
+        let secondary_action = obj
+            .get("secondary_action")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| matches!(s.as_str(), "copy" | "paste" | "open_url" | "open_path"));
+        let secondary_arg = obj
+            .get("secondary_arg")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let secondary_label = obj
+            .get("secondary_label")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         out.push(ScriptFilterItem {
             id,
             title,
@@ -100,6 +122,9 @@ pub fn parse_script_filter_output(stdout: &str) -> Result<Vec<ScriptFilterItem>,
             arg,
             action,
             badge,
+            secondary_action,
+            secondary_arg,
+            secondary_label,
         });
     }
 
@@ -158,5 +183,36 @@ mod tests {
         assert!(parse_script_filter_output("plain text").is_err());
         assert!(parse_script_filter_output(r#"{"foo":"bar"}"#).is_err());
         assert_eq!(parse_script_filter_output("   ").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn parses_secondary_action_and_ignores_invalid_values() {
+        let json = r#"{
+            "items": [
+                {
+                    "title": "prod-box",
+                    "subtitle": "10.0.0.8",
+                    "arg": "ssh prod-box",
+                    "action": "copy",
+                    "secondary_action": "COPY",
+                    "secondary_arg": "10.0.0.8",
+                    "secondary_label": "复制主机地址"
+                },
+                {
+                    "title": "invalid-secondary",
+                    "arg": "foo",
+                    "secondary_action": "rm_rf",
+                    "secondary_arg": "bar"
+                }
+            ]
+        }"#;
+        let items = parse_script_filter_output(json).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].secondary_action.as_deref(), Some("copy"));
+        assert_eq!(items[0].secondary_arg.as_deref(), Some("10.0.0.8"));
+        assert_eq!(items[0].secondary_label.as_deref(), Some("复制主机地址"));
+        assert_eq!(items[1].secondary_action, None);
+        assert_eq!(items[1].secondary_arg.as_deref(), Some("bar"));
+        assert_eq!(items[1].secondary_label, None);
     }
 }

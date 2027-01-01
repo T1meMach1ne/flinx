@@ -431,24 +431,57 @@ pub(crate) fn launcher_query(
         (boosts, all, scripts)
     };
 
-    // Match parameterized scripts (`<keyword> <args>`) as well as regular scripts
+    // Match parameterized scripts (`<keyword> <args>`) as well as regular scripts & local plugins
+    let local_plugins = load_local_plugins(&state.plugins_dir);
     let split_kw_args = q.split_once(char::is_whitespace);
     let scripts: Vec<ScoredScript> = if q.is_empty() {
-        raw_scripts
+        let mut combined: Vec<ScoredScript> = raw_scripts
             .into_iter()
             .take(4)
-            .map(|script_cmd| ScoredScript {
-                script_cmd,
+            .map(|script_cmd| {
+                let live_query = script_expects_args(&script_cmd.script);
+                ScoredScript {
+                    script_cmd,
+                    score: 0,
+                    matched_indices: Vec::new(),
+                    args: None,
+                    rendered_preview: None,
+                    source: "db".to_string(),
+                    plugin_id: None,
+                    live_query,
+                }
+            })
+            .collect();
+        for p in local_plugins.into_iter().take(4) {
+            let preview = p.description.clone();
+            combined.push(ScoredScript {
+                script_cmd: ScriptCommand {
+                    id: 0,
+                    title: p.title,
+                    keyword: Some(p.keyword),
+                    shell: p.shell,
+                    script: p.resolved_script,
+                    working_dir: p.resolved_working_dir,
+                    mode: p.mode,
+                    created_at: 0,
+                    updated_at: 0,
+                },
                 score: 0,
                 matched_indices: Vec::new(),
                 args: None,
-                rendered_preview: None,
-            })
-            .collect()
+                rendered_preview: preview,
+                source: "plugin".to_string(),
+                plugin_id: Some(p.id),
+                live_query: p.live_query,
+            });
+        }
+        combined.truncate(6);
+        combined
     } else {
         let mut scored: Vec<ScoredScript> = raw_scripts
             .into_iter()
             .filter_map(|sc| {
+                let live_query = script_expects_args(&sc.script);
                 // Parameterized match: `<keyword> <args>`
                 if let (Some((kw_tok, arg_rest)), Some(sc_kw)) = (split_kw_args, sc.keyword.as_deref()) {
                     if sc_kw.eq_ignore_ascii_case(kw_tok.trim()) && !arg_rest.trim().is_empty() {
@@ -459,6 +492,9 @@ pub(crate) fn launcher_query(
                             args: Some(arg_rest.trim().to_string()),
                             rendered_preview: Some(rendered),
                             script_cmd: sc,
+                            source: "db".to_string(),
+                            plugin_id: None,
+                            live_query,
                         });
                     }
                 }
@@ -466,7 +502,7 @@ pub(crate) fn launcher_query(
                 let kw = sc.keyword.as_deref().unwrap_or("");
                 let m = smart_match(q, &sc.title, &py_full, &py_init, kw)?;
                 let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
-                let preview = if script_expects_args(&sc.script) {
+                let preview = if live_query {
                     Some(format!(
                         "输入 `{} <参数>` 执行 · {}",
                         sc.keyword.as_deref().unwrap_or("kw"),
@@ -481,9 +517,71 @@ pub(crate) fn launcher_query(
                     args: None,
                     rendered_preview: preview,
                     script_cmd: sc,
+                    source: "db".to_string(),
+                    plugin_id: None,
+                    live_query,
                 })
             })
             .collect();
+
+        for p in local_plugins {
+            let plugin_id = p.id.clone();
+            let live_query = p.live_query;
+            let script_cmd = ScriptCommand {
+                id: 0,
+                title: p.title.clone(),
+                keyword: Some(p.keyword.clone()),
+                shell: p.shell,
+                script: p.resolved_script.clone(),
+                working_dir: p.resolved_working_dir,
+                mode: p.mode,
+                created_at: 0,
+                updated_at: 0,
+            };
+
+            if let Some((kw_tok, arg_rest)) = split_kw_args {
+                if p.keyword.eq_ignore_ascii_case(kw_tok.trim()) && !arg_rest.trim().is_empty() {
+                    let rendered = substitute_script_args(&script_cmd.script, arg_rest);
+                    scored.push(ScoredScript {
+                        score: 1220,
+                        matched_indices: Vec::new(),
+                        args: Some(arg_rest.trim().to_string()),
+                        rendered_preview: Some(rendered),
+                        script_cmd,
+                        source: "plugin".to_string(),
+                        plugin_id: Some(plugin_id),
+                        live_query,
+                    });
+                    continue;
+                }
+            }
+
+            let (py_full, py_init) = compute_pinyin(&p.title);
+            if let Some(m) = smart_match(q, &p.title, &py_full, &py_init, &p.keyword) {
+                let boost = boosts
+                    .get(&format!("plugin:{plugin_id}"))
+                    .copied()
+                    .unwrap_or(0);
+                let preview = p.description.or_else(|| {
+                    if live_query {
+                        Some(format!("输入 `{} <参数>` 实时查询", p.keyword))
+                    } else {
+                        None
+                    }
+                });
+                scored.push(ScoredScript {
+                    score: m.score + boost + 30,
+                    matched_indices: m.matched_indices,
+                    args: None,
+                    rendered_preview: preview,
+                    script_cmd,
+                    source: "plugin".to_string(),
+                    plugin_id: Some(plugin_id),
+                    live_query,
+                });
+            }
+        }
+
         scored.sort_by(|a, b| b.score.cmp(&a.score));
         scored.truncate(6);
         scored
@@ -750,10 +848,7 @@ pub(crate) async fn execute_script(
             .ok_or_else(|| "脚本命令不存在".to_string())?
     };
 
-    let final_script = match args.as_deref() {
-        Some(a) if !a.trim().is_empty() => substitute_script_args(&sc.script, a),
-        _ => sc.script.clone(),
-    };
+    let final_script = substitute_script_args(&sc.script, args.as_deref().unwrap_or(""));
 
     tauri::async_runtime::spawn_blocking(move || {
         run_script_command(&sc.shell, &final_script, sc.working_dir.as_deref())
@@ -778,10 +873,7 @@ pub(crate) async fn run_script_filter(
             .ok_or_else(|| "脚本命令不存在".to_string())?
     };
 
-    let final_script = match args.as_deref() {
-        Some(a) if !a.trim().is_empty() => substitute_script_args(&sc.script, a),
-        _ => sc.script.clone(),
-    };
+    let final_script = substitute_script_args(&sc.script, args.as_deref().unwrap_or(""));
 
     tauri::async_runtime::spawn_blocking(move || {
         execute_script_filter(&sc.shell, &final_script, sc.working_dir.as_deref())
@@ -789,6 +881,79 @@ pub(crate) async fn run_script_filter(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn run_plugin_script(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    args: Option<String>,
+    query: Option<String>,
+) -> Result<ScriptRunResult, String> {
+    let plugin = load_local_plugins(&state.plugins_dir)
+        .into_iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
+
+    if let Ok(db) = state.db.lock() {
+        let _ = db.record_launch(&format!("plugin:{plugin_id}"), query.as_deref());
+    }
+
+    let final_script = substitute_script_args(&plugin.resolved_script, args.as_deref().unwrap_or(""));
+
+    tauri::async_runtime::spawn_blocking(move || {
+        run_script_command(
+            &plugin.shell,
+            &final_script,
+            plugin.resolved_working_dir.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn run_plugin_script_filter(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    args: Option<String>,
+    query: Option<String>,
+) -> Result<ScriptFilterResult, String> {
+    let plugin = load_local_plugins(&state.plugins_dir)
+        .into_iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
+
+    if let Ok(db) = state.db.lock() {
+        let _ = db.record_launch(&format!("plugin:{plugin_id}"), query.as_deref());
+    }
+
+    let final_script = substitute_script_args(&plugin.resolved_script, args.as_deref().unwrap_or(""));
+
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_script_filter(
+            &plugin.shell,
+            &final_script,
+            plugin.resolved_working_dir.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn list_local_plugins(state: State<'_, AppState>) -> Result<Vec<LocalPlugin>, String> {
+    Ok(load_local_plugins(&state.plugins_dir))
+}
+
+#[tauri::command]
+pub(crate) fn open_plugins_dir(state: State<'_, AppState>) -> Result<String, String> {
+    std::fs::create_dir_all(&state.plugins_dir).map_err(|e| e.to_string())?;
+    let path_str = state.plugins_dir.to_string_lossy().to_string();
+    launch_path(&path_str).map_err(|e| e.to_string())?;
+    Ok(path_str)
 }
 
 #[tauri::command]

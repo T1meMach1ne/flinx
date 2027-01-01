@@ -14,7 +14,9 @@ use launcher_cmds::*;
 use sync_cmds::*;
 #[cfg(not(target_os = "macos"))]
 use flinx_clipboard::{get_foreground_app_name, simulate_paste};
-use image_cache::{inspect_image, ImageCache, ImageMetadata};
+use image_cache::{
+    inspect_image, ImageCache, ImageCacheCleanupResult, ImageCacheStats, ImageMetadata,
+};
 
 use base64::Engine;
 use chrono::Utc;
@@ -35,14 +37,15 @@ use flinx_launcher::{
     execute_script_filter, execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, grep_in_roots, is_file_dialog_hwnd,
     jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, list_processes, smart_match,
+    list_listening_ports, list_open_explorer_folders, list_processes, load_local_plugins, smart_match,
     local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
     open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
     scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
     script_expects_args, script_presets, search_bookmarks, search_ide_projects,
     search_open_windows, search_system_commands, search_with_everything, substitute_script_args,
     AppEntry, BookmarkEntry, FileEntry, FileIndex, FilePreview, GitProject, GrepMatch, IdeProject,
-    ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptFilterResult, ScriptPreset, ScriptRunResult,
+    LocalPlugin, ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptFilterResult,
+    ScriptPreset, ScriptRunResult,
     SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
 #[cfg(not(target_os = "macos"))]
@@ -94,6 +97,14 @@ fn default_panel_opacity() -> u8 {
     95
 }
 
+fn default_image_cache_max_mb() -> usize {
+    200
+}
+
+pub(crate) fn image_cache_max_bytes(max_mb: usize) -> u64 {
+    (max_mb.clamp(20, 4096) as u64) * 1024 * 1024
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShortcutConfig {
     pub launcher: String,
@@ -142,6 +153,8 @@ pub struct WebDavConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlinxSettings {
     pub max_history: usize,
+    #[serde(default = "default_image_cache_max_mb")]
+    pub image_cache_max_mb: usize,
     pub ignored_apps: Vec<String>,
     pub workspace_roots: Vec<String>,
     pub custom_redact_rules: Vec<CustomRedactRule>,
@@ -197,6 +210,7 @@ impl Default for FlinxSettings {
         }
         Self {
             max_history: 500,
+            image_cache_max_mb: default_image_cache_max_mb(),
             ignored_apps: if cfg!(target_os = "macos") {
                 ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
                  "org.keepassxc.keepassxc", "dev.flinx.desktop"].map(String::from).to_vec()
@@ -261,6 +275,7 @@ struct AppState {
     ignore_hash: Arc<Mutex<Option<String>>>,
     images_dir: Arc<ImageCache>,
     file_cache_path: PathBuf,
+    pub plugins_dir: PathBuf,
     portable_mode: bool,
     apps_cache: Mutex<Vec<AppEntry>>,
     projects_cache: Mutex<Vec<GitProject>>,
@@ -328,6 +343,9 @@ struct ScoredScript {
     matched_indices: Vec<usize>,
     args: Option<String>,
     rendered_preview: Option<String>,
+    source: String,
+    plugin_id: Option<String>,
+    live_query: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -367,6 +385,12 @@ fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> 
     if let Ok(all) = db.get_all_settings() {
         if let Some(v) = all.get("max_history").and_then(|s| s.parse::<usize>().ok()) {
             cfg.max_history = v.clamp(20, 5000);
+        }
+        if let Some(v) = all
+            .get("image_cache_max_mb")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            cfg.image_cache_max_mb = v.clamp(20, 4096);
         }
         if let Some(v) = all
             .get("ignored_apps")
@@ -750,10 +774,14 @@ fn spawn_clipboard_watcher(
             }
             #[cfg(not(target_os = "macos"))]
             let source_app = get_foreground_app_name();
-            let (max_history, ignored) = if let Ok(cfg) = settings.lock() {
-                (cfg.max_history, cfg.ignored_apps.clone())
+            let (max_history, image_cache_max_mb, ignored) = if let Ok(cfg) = settings.lock() {
+                (
+                    cfg.max_history,
+                    cfg.image_cache_max_mb,
+                    cfg.ignored_apps.clone(),
+                )
             } else {
-                (500, Vec::new())
+                (500, default_image_cache_max_mb(), Vec::new())
             };
 
             if let Some(ref app_name) = source_app {
@@ -764,6 +792,7 @@ fn spawn_clipboard_watcher(
             }
 
             if let Ok(db_guard) = db.lock() {
+                let is_image = image_bytes.is_some();
                 let content = match image_bytes {
                     Some(bytes) => match images_dir.store(&db_guard, "", &bytes) {
                         Ok(path) => path.to_string_lossy().into_owned(),
@@ -802,7 +831,11 @@ fn spawn_clipboard_watcher(
                 } else {
                     last_hash.clear();
                 }
-                images_dir.collect(&db_guard);
+                if is_image {
+                    images_dir.enforce_limit(&db_guard, image_cache_max_bytes(image_cache_max_mb));
+                } else {
+                    images_dir.collect(&db_guard);
+                }
             }
         }
     });
@@ -943,6 +976,7 @@ fn save_settings(
     mut next: FlinxSettings,
 ) -> Result<SaveSettingsResponse, String> {
     next.max_history = next.max_history.clamp(20, 5000);
+    next.image_cache_max_mb = next.image_cache_max_mb.clamp(20, 4096);
     next.panel_opacity = next.panel_opacity.clamp(70, 100);
     next.portable_mode = state.portable_mode;
     if !matches!(next.theme.as_str(), "dark" | "light" | "system") {
@@ -966,6 +1000,8 @@ fn save_settings(
         let mut current = state.settings.lock().map_err(|e| e.to_string())?;
         merge_runtime_fields(&mut next, &current);
         db.set_setting("max_history", &next.max_history.to_string())
+            .map_err(|e| e.to_string())?;
+        db.set_setting("image_cache_max_mb", &next.image_cache_max_mb.to_string())
             .map_err(|e| e.to_string())?;
         db.set_setting(
             "ignored_apps",
@@ -1023,6 +1059,10 @@ fn save_settings(
         db.set_setting("everything_cli_path", next.everything_cli_path.trim())
             .map_err(|e| e.to_string())?;
         *current = next.clone();
+        drop(current);
+        state
+            .images_dir
+            .enforce_limit(&db, image_cache_max_bytes(next.image_cache_max_mb));
     }
 
     let conflicts = apply_shortcuts(&app, &next.shortcuts);
@@ -1256,13 +1296,17 @@ pub fn run() {
             let db_path = data_dir.join("flinx.db");
             let images_dir = data_dir.join("images");
             let file_cache_path = data_dir.join("file_index.cache");
+            let plugins_dir = data_dir.join("plugins");
             std::fs::create_dir_all(&images_dir)?;
 
             let db = FlinxDb::open(&db_path)?;
             let images_dir = Arc::new(ImageCache::new(images_dir));
-            images_dir.collect(&db);
             let autostart = app.autolaunch().is_enabled().unwrap_or(false);
             let initial_settings = load_settings_from_db(&db, portable_mode, autostart);
+            images_dir.enforce_limit(
+                &db,
+                image_cache_max_bytes(initial_settings.image_cache_max_mb),
+            );
             let initial_apps = scan_installed_apps();
             let initial_projects = scan_git_projects(&initial_settings.workspace_roots);
             let initial_ide_projects = scan_ide_recent_projects();
@@ -1292,6 +1336,7 @@ pub fn run() {
                 ignore_hash: Arc::clone(&ignore_hash),
                 images_dir: images_dir.clone(),
                 file_cache_path,
+                plugins_dir,
                 portable_mode,
                 apps_cache: Mutex::new(initial_apps),
                 projects_cache: Mutex::new(initial_projects),
@@ -1405,6 +1450,8 @@ pub fn run() {
             toggle_pin_clipboard,
             delete_clipboard,
             clear_unpinned_clipboard,
+            get_image_cache_stats,
+            cleanup_image_cache,
             get_paste_stack,
             toggle_paste_stack_recording,
             push_to_paste_stack,
@@ -1450,6 +1497,10 @@ pub fn run() {
             delete_script,
             execute_script,
             run_script_filter,
+            run_plugin_script,
+            run_plugin_script_filter,
+            list_local_plugins,
+            open_plugins_dir,
             inspect_clipboard_image,
             #[cfg(windows)]
             quick_actions::recognize_image,

@@ -50,13 +50,18 @@ import type {
   LauncherSearchResult,
   PortInfo,
   QuickUtilityResult,
+  ScriptCommand,
   ScriptFilterResult,
   ScriptPreset,
   ScriptRunResult,
+  Snippet,
 } from "../types/flinx";
 
 import { type Tool, toolLabels, webAddress } from "./textCommands";
 import { ActionMenu } from "./launcher/ActionMenu";
+import { CommandCheatsheet } from "./launcher/CommandCheatsheet";
+import { isCheatsheetQuery } from "./launcher/cheatsheetData";
+import { ScriptFormDrawer, SnippetFormDrawer } from "./launcher/InlineEditorDrawers";
 import { ScriptFilterPanel } from "./launcher/ScriptFilterPanel";
 import {
   HighlightedText,
@@ -89,20 +94,11 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewSeqRef = useRef(0);
   const [showSnippetForm, setShowSnippetForm] = useState(false);
-  const [editingSnippetId, setEditingSnippetId] = useState<number | null>(null);
-  const [snipTitle, setSnipTitle] = useState("");
-  const [snipKeyword, setSnipKeyword] = useState("");
-  const [snipCategory, setSnipCategory] = useState("dev");
-  const [snipBody, setSnipBody] = useState("");
+  const [editingSnippet, setEditingSnippet] = useState<Snippet | null>(null);
   const [showScriptForm, setShowScriptForm] = useState(false);
-  const [editingScriptId, setEditingScriptId] = useState<number | null>(null);
-  const [scriptTitle, setScriptTitle] = useState("");
-  const [scriptKeyword, setScriptKeyword] = useState("");
-  const [scriptShell, setScriptShell] = useState(isMac ? "sh" : "powershell");
-  const [scriptMode, setScriptMode] = useState<"text" | "script_filter">("text");
-  const [scriptWorkDir, setScriptWorkDir] = useState("");
-  const [scriptBody, setScriptBody] = useState("");
+  const [editingScript, setEditingScript] = useState<ScriptCommand | null>(null);
   const [scriptPresets, setScriptPresets] = useState<ScriptPreset[]>([]);
+  const cheatsheetActive = useMemo(() => isCheatsheetQuery(query), [query]);
   const [scriptOutput, setScriptOutput] = useState<{
     title: string;
     result: ScriptRunResult;
@@ -110,6 +106,9 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   const [scriptFilterOutput, setScriptFilterOutput] = useState<{
     title: string;
     result: ScriptFilterResult;
+    liveQuery: boolean;
+    initialFilter: string;
+    onRequery?: (nextQuery: string) => Promise<ScriptFilterResult>;
   } | null>(null);
   const [runningScript, setRunningScript] = useState(false);
   const [lastGenerated, setLastGenerated] = useState<QuickUtilityResult | null>(null);
@@ -144,6 +143,10 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   }, []);
 
   const fetchLauncher = useCallback(async () => {
+    if (isCheatsheetQuery(query)) {
+      querySeqRef.current++;
+      return;
+    }
     const seq = ++querySeqRef.current;
     if (!isTauri()) {
       setData({
@@ -354,7 +357,10 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         for (const sc of data.scripts ?? []) {
           ranked.push({
             kind: "script",
-            id: `script-${sc.id}`,
+            id:
+              sc.source === "plugin"
+                ? `plugin-${sc.plugin_id ?? sc.title}`
+                : `script-${sc.id}`,
             section: "最佳匹配",
             score: sc.score ?? 0,
             data: sc,
@@ -393,8 +399,11 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         for (const sc of data.scripts ?? []) {
           list.push({
             kind: "script",
-            id: `script-${sc.id}`,
-            section: "自定义脚本",
+            id:
+              sc.source === "plugin"
+                ? `plugin-${sc.plugin_id ?? sc.title}`
+                : `script-${sc.id}`,
+            section: sc.source === "plugin" ? "本地插件" : "自定义脚本",
             score: sc.score ?? 0,
             data: sc,
           });
@@ -653,23 +662,60 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             break;
           case "script": {
             setRunningScript(true);
+            const isPlugin = item.data.source === "plugin" && Boolean(item.data.plugin_id);
+            const pluginId = item.data.plugin_id ?? "";
+            const scriptId = item.data.id;
+            const initialArgs = item.data.args ?? "";
+            const isLiveQuery = Boolean(item.data.live_query);
             onNotify(`正在执行「${item.data.title}」...`);
             try {
               if (item.data.mode === "script_filter") {
-                const result = await invoke<ScriptFilterResult>("run_script_filter", {
-                  id: item.data.id,
-                  args: item.data.args ?? null,
-                  query: qOpt,
-                });
+                const result = isPlugin
+                  ? await invoke<ScriptFilterResult>("run_plugin_script_filter", {
+                      pluginId,
+                      args: item.data.args ?? null,
+                      query: qOpt,
+                    })
+                  : await invoke<ScriptFilterResult>("run_script_filter", {
+                      id: scriptId,
+                      args: item.data.args ?? null,
+                      query: qOpt,
+                    });
+                const onRequery = isLiveQuery
+                  ? (nextQuery: string) =>
+                      isPlugin
+                        ? invoke<ScriptFilterResult>("run_plugin_script_filter", {
+                            pluginId,
+                            args: nextQuery,
+                            query: qOpt,
+                          })
+                        : invoke<ScriptFilterResult>("run_script_filter", {
+                            id: scriptId,
+                            args: nextQuery,
+                            query: qOpt,
+                          })
+                  : undefined;
                 setScriptOutput(null);
-                setScriptFilterOutput({ title: item.data.title, result });
+                setScriptFilterOutput({
+                  title: item.data.title,
+                  result,
+                  liveQuery: isLiveQuery,
+                  initialFilter: initialArgs,
+                  onRequery,
+                });
                 onNotify(`插件返回 ${result.items.length} 条结果 (${result.duration_ms}ms)`);
               } else {
-                const result = await invoke<ScriptRunResult>("execute_script", {
-                  id: item.data.id,
-                  args: item.data.args ?? null,
-                  query: qOpt,
-                });
+                const result = isPlugin
+                  ? await invoke<ScriptRunResult>("run_plugin_script", {
+                      pluginId,
+                      args: item.data.args ?? null,
+                      query: qOpt,
+                    })
+                  : await invoke<ScriptRunResult>("execute_script", {
+                      id: scriptId,
+                      args: item.data.args ?? null,
+                      query: qOpt,
+                    });
                 setScriptFilterOutput(null);
                 setScriptOutput({ title: item.data.title, result });
                 onNotify(
@@ -716,21 +762,11 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             } else if (id === "processes") {
               onSetQuery("ps ");
             } else if (id === "new_snippet") {
-              setEditingSnippetId(null);
-              setSnipTitle("");
-              setSnipKeyword("");
-              setSnipCategory("dev");
-              setSnipBody("");
+              setEditingSnippet(null);
               setShowScriptForm(false);
               setShowSnippetForm(true);
             } else if (id === "new_script") {
-              setEditingScriptId(null);
-              setScriptTitle("");
-              setScriptKeyword("");
-              setScriptShell(isMac ? "sh" : "powershell");
-              setScriptMode("text");
-              setScriptWorkDir("");
-              setScriptBody("");
+              setEditingScript(null);
               setShowSnippetForm(false);
               setShowScriptForm(true);
             } else if (id === "screen_ocr") {
@@ -1136,11 +1172,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               label: "编辑片段",
               icon: Edit3,
               run: () => {
-                setEditingSnippetId(item.data.id);
-                setSnipTitle(item.data.title);
-                setSnipKeyword(item.data.keyword ?? "");
-                setSnipCategory(item.data.category);
-                setSnipBody(item.data.body);
+                setEditingSnippet(item.data);
+                setShowScriptForm(false);
                 setShowSnippetForm(true);
               },
             },
@@ -1158,6 +1191,36 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           ];
 
         case "script":
+          if (item.data.source === "plugin") {
+            return [
+              {
+                id: "run_script",
+                label: "立即运行插件",
+                shortcut: "Enter",
+                icon: Terminal,
+                run: () => executeItem(item, false),
+              },
+              {
+                id: "open_plugins_dir",
+                label: "打开插件目录",
+                icon: FolderOpen,
+                run: async () => {
+                  try {
+                    const dir = await invoke<string>("open_plugins_dir");
+                    onNotify(`已打开插件目录：${dir}`);
+                  } catch (e) {
+                    onNotify(`打开插件目录失败: ${String(e)}`);
+                  }
+                },
+              },
+              {
+                id: "copy_script",
+                label: "复制脚本内容",
+                icon: Copy,
+                run: () => copyValue(item.data.script, "插件脚本"),
+              },
+            ];
+          }
           return [
             {
               id: "run_script",
@@ -1171,13 +1234,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               label: "编辑脚本",
               icon: Edit3,
               run: () => {
-                setEditingScriptId(item.data.id);
-                setScriptTitle(item.data.title);
-                setScriptKeyword(item.data.keyword ?? "");
-                setScriptShell(item.data.shell);
-                setScriptMode(item.data.mode === "script_filter" ? "script_filter" : "text");
-                setScriptWorkDir(item.data.working_dir ?? "");
-                setScriptBody(item.data.script);
+                setEditingScript(item.data);
                 setShowSnippetForm(false);
                 setShowScriptForm(true);
               },
@@ -1364,17 +1421,19 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
+      if (scriptFilterOutput) return;
       if (showSnippetForm || showScriptForm) {
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
           setShowSnippetForm(false);
-          setEditingSnippetId(null);
+          setEditingSnippet(null);
           setShowScriptForm(false);
-          setEditingScriptId(null);
+          setEditingScript(null);
         }
         return;
       }
+      if (cheatsheetActive) return;
 
       if (menuState && menuActions.length > 0) {
         if (e.key === "Escape") {
@@ -1514,8 +1573,10 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     items,
     selectedIdx,
     executeItem,
+    scriptFilterOutput,
     showSnippetForm,
     showScriptForm,
+    cheatsheetActive,
     menuState,
     menuActions,
     openContextMenu,
@@ -1523,64 +1584,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     query,
     onSetQuery,
   ]);
-
-  const handleSaveScript = async () => {
-    if (!scriptTitle.trim() || !scriptBody.trim()) {
-      onNotify("请填写脚本标题和命令内容");
-      return;
-    }
-    try {
-      await invoke("upsert_script", {
-        input: {
-          id: editingScriptId,
-          title: scriptTitle.trim(),
-          keyword: scriptKeyword.trim() || null,
-          shell: scriptShell,
-          script: scriptBody,
-          working_dir: scriptWorkDir.trim() || null,
-          mode: scriptMode,
-        },
-      });
-      setEditingScriptId(null);
-      setScriptTitle("");
-      setScriptKeyword("");
-      setScriptMode("text");
-      setScriptWorkDir("");
-      setScriptBody("");
-      setShowScriptForm(false);
-      onNotify(editingScriptId ? "脚本已更新" : "脚本命令已保存");
-      fetchLauncher();
-    } catch (e) {
-      onNotify(String(e));
-    }
-  };
-
-  const handleSaveSnippet = async () => {
-    if (!snipTitle.trim() || !snipBody.trim()) {
-      onNotify("请填写片段标题和正文");
-      return;
-    }
-    try {
-      await invoke("upsert_snippet", {
-        input: {
-          id: editingSnippetId,
-          title: snipTitle.trim(),
-          keyword: snipKeyword.trim() || null,
-          body: snipBody,
-          category: snipCategory.trim() || "dev",
-        },
-      });
-      setEditingSnippetId(null);
-      setSnipTitle("");
-      setSnipKeyword("");
-      setSnipBody("");
-      setShowSnippetForm(false);
-      onNotify(editingSnippetId ? "快捷片段已更新（全局展开已同步）" : "快捷片段已保存");
-      fetchLauncher();
-    } catch (e) {
-      onNotify(String(e));
-    }
-  };
 
   const activeItem = items[selectedIdx] ?? null;
 
@@ -1724,193 +1727,42 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       )}
 
       {/* Inline Snippet Creation / Edit Drawer */}
-      {showSnippetForm && (
-        <div className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-amber-200">
-            <span>
-              {editingSnippetId ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;time&#125;&#125; · &#123;&#123;clipboard&#125;&#125; · &#123;&#123;cursor&#125;&#125;）
-            </span>
-            <button
-              onClick={() => {
-                setShowSnippetForm(false);
-                setEditingSnippetId(null);
-              }}
-              className="rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-            >
-              取消
-            </button>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <input
-              value={snipTitle}
-              onChange={(e) => setSnipTitle(e.target.value)}
-              placeholder="标题，如常用邮箱"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
-            />
-            <input
-              value={snipKeyword}
-              onChange={(e) => setSnipKeyword(e.target.value)}
-              placeholder="触发词（如 mail → 全局敲 ;mail+空格）"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
-            />
-            <input
-              value={snipCategory}
-              onChange={(e) => setSnipCategory(e.target.value)}
-              placeholder="分类，如 ai / git"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
-            />
-          </div>
-          <textarea
-            value={snipBody}
-            onChange={(e) => setSnipBody(e.target.value)}
-            rows={2}
-            placeholder="输入片段正文（可插入 {{cursor}} 自动定位光标）..."
-            className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
-          />
-          <div className="flex justify-end">
-            <button
-              onClick={handleSaveSnippet}
-              className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
-            >
-              {editingSnippetId ? "更新片段" : "保存片段"}
-            </button>
-          </div>
-        </div>
-      )}
+      <SnippetFormDrawer
+        open={showSnippetForm}
+        editingItem={editingSnippet}
+        onClose={() => {
+          setShowSnippetForm(false);
+          setEditingSnippet(null);
+        }}
+        onSaved={fetchLauncher}
+        onNotify={onNotify}
+      />
 
-      {/* Inline Custom Script Creation / Edit Drawer with Presets & Working Dir */}
+      {/* Script Filter Output Panel */}
       {scriptFilterOutput && (
         <ScriptFilterPanel
           title={scriptFilterOutput.title}
           result={scriptFilterOutput.result}
+          liveQuery={scriptFilterOutput.liveQuery}
+          initialFilter={scriptFilterOutput.initialFilter}
+          onRequery={scriptFilterOutput.onRequery}
           onClose={() => setScriptFilterOutput(null)}
           onNotify={onNotify}
         />
       )}
 
-      {showScriptForm && (
-        <div className="border-b border-emerald-500/25 bg-emerald-500/[0.06] px-4 py-3 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-emerald-200">
-            <span>
-              {editingScriptId ? "编辑自定义脚本" : "新建自定义脚本命令"}（支持 &#123;&#123;arg&#125;&#125; / &#123;&#123;1&#125;&#125; 动态传参）
-            </span>
-            <button
-              onClick={() => {
-                setShowScriptForm(false);
-                setEditingScriptId(null);
-              }}
-              className="rounded px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-            >
-              取消
-            </button>
-          </div>
-
-          {!editingScriptId && scriptPresets.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 text-xs">
-              <span className="text-zinc-400">一键套用预设：</span>
-              {scriptPresets.map((pr) => (
-                <button
-                  key={pr.keyword}
-                  type="button"
-                  title={pr.description}
-                  onClick={() => {
-                    setScriptTitle(pr.title);
-                    setScriptKeyword(pr.keyword);
-                    setScriptShell(pr.shell);
-                    setScriptMode(pr.mode === "script_filter" ? "script_filter" : "text");
-                    setScriptBody(pr.script);
-                  }}
-                  className="rounded-md border border-emerald-500/25 bg-black/35 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
-                >
-                  {pr.title}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-4 gap-2">
-            <input
-              value={scriptTitle}
-              onChange={(e) => setScriptTitle(e.target.value)}
-              placeholder="标题，如 Ping 主机"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-            />
-            <input
-              value={scriptKeyword}
-              onChange={(e) => setScriptKeyword(e.target.value)}
-              placeholder="触发词（如 ping）"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-            />
-            <select
-              value={scriptShell}
-              onChange={(e) => setScriptShell(e.target.value)}
-              className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-            >
-              {isMac ? <>
-                <option value="sh">sh</option>
-                {["powershell", "cmd"].includes(scriptShell) && <option value={scriptShell}>{scriptShell}（仅 Windows）</option>}
-              </> : <>
-                <option value="powershell">PowerShell</option>
-                <option value="cmd">CMD</option>
-              </>}
-              <option value="python">Python</option>
-            </select>
-            <input
-              value={scriptWorkDir}
-              onChange={(e) => setScriptWorkDir(e.target.value)}
-              placeholder="工作目录（可选）"
-              className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 text-xs text-zinc-300">
-            <div className="flex items-center gap-2">
-              <span className="text-zinc-400">输出模式：</span>
-              <button
-                type="button"
-                onClick={() => setScriptMode("text")}
-                className={`rounded-md px-2 py-0.5 ${
-                  scriptMode === "text"
-                    ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40"
-                    : "bg-white/5 text-zinc-400 hover:bg-white/10"
-                }`}
-              >
-                纯文本输出
-              </button>
-              <button
-                type="button"
-                onClick={() => setScriptMode("script_filter")}
-                className={`rounded-md px-2 py-0.5 ${
-                  scriptMode === "script_filter"
-                    ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40"
-                    : "bg-white/5 text-zinc-400 hover:bg-white/10"
-                }`}
-              >
-                Script Filter 插件 (JSON 列表)
-              </button>
-            </div>
-            {scriptMode === "script_filter" && (
-              <span className="truncate font-mono text-[11px] text-zinc-400">
-                stdout 输出 {`{"items":[{"title","subtitle","arg","action"}]}`}
-              </span>
-            )}
-          </div>
-          <textarea
-            value={scriptBody}
-            onChange={(e) => setScriptBody(e.target.value)}
-            rows={2}
-            placeholder={isMac ? "printf hello" : "输入脚本命令，如 ping -n 4 {{arg}} ..."}
-            className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-          />
-          <div className="flex justify-end">
-            <button
-              onClick={handleSaveScript}
-              className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-            >
-              {editingScriptId ? "更新脚本" : "保存脚本"}
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Inline Custom Script Creation / Edit Drawer */}
+      <ScriptFormDrawer
+        open={showScriptForm}
+        editingItem={editingScript}
+        scriptPresets={scriptPresets}
+        onClose={() => {
+          setShowScriptForm(false);
+          setEditingScript(null);
+        }}
+        onSaved={fetchLauncher}
+        onNotify={onNotify}
+      />
 
       {/* Script Execution Output Panel */}
       <AnimatePresence>
@@ -2022,7 +1874,14 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         </div>
       )}
 
-      {/* Main Split Area: Unified Command List + Optional Quick Preview Side Pane */}
+      {/* Main Split Area: Command Cheatsheet OR Unified Command List + Optional Quick Preview Side Pane */}
+      {cheatsheetActive ? (
+        <CommandCheatsheet
+          query={query}
+          onSelectInsert={(text) => onSetQuery(text)}
+          onNotify={onNotify}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flinx-scroll-mask min-w-0 flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
@@ -2412,6 +2271,11 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
                                 {item.data.args ? ` ${item.data.args}` : ""}
                               </span>
                             )}
+                            {item.data.source === "plugin" && (
+                              <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[11px] text-sky-300">
+                                插件
+                              </span>
+                            )}
                             <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs uppercase text-zinc-400">
                               {item.data.shell}
                             </span>
@@ -2604,6 +2468,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         onNotify={onNotify}
       />
       </div>
+      )}
 
       {/* Floating Right-Click / Ctrl+K Context Action Menu */}
       <ActionMenu
@@ -2620,6 +2485,15 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
 
       {/* Single Unified Contextual HUD Footer */}
       <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-400">
+        {cheatsheetActive ? (
+          <div className="flex items-center gap-2.5">
+            <span className="font-medium text-amber-300">↵ 填入命令</span>
+            <span className="text-zinc-600">·</span>
+            <span className="text-zinc-300">↑↓ 选择</span>
+            <span className="text-zinc-600">·</span>
+            <span className="text-zinc-300">Esc 退出速查</span>
+          </div>
+        ) : (
         <div className="flex items-center gap-2.5">
           <span className="font-medium text-amber-300">{actionHint.primary}</span>
           {actionHint.secondary && (
@@ -2654,7 +2528,23 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             </button>
           )}
         </div>
+        )}
         <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSetQuery("?");
+            }}
+            className={`flinx-pressable rounded-md px-1.5 py-0.5 transition ${
+              cheatsheetActive
+                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
+                : "bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
+            }`}
+          >
+            ? 速查
+          </button>
+          <span className="opacity-40">·</span>
           <span>ps 进程</span>
           <span className="opacity-40">·</span>
           <span>{isMac ? "Finder" : "w 窗口"}</span>

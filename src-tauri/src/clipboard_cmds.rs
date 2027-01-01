@@ -73,6 +73,39 @@ pub(crate) fn clear_unpinned_clipboard(state: State<'_, AppState>) -> Result<usi
 }
 
 #[tauri::command]
+pub(crate) fn get_image_cache_stats(
+    state: State<'_, AppState>,
+) -> Result<ImageCacheStats, String> {
+    let max_mb = state
+        .settings
+        .lock()
+        .map(|s| s.image_cache_max_mb)
+        .unwrap_or(200);
+    Ok(state.images_dir.stats(image_cache_max_bytes(max_mb)))
+}
+
+#[tauri::command]
+pub(crate) fn cleanup_image_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ImageCacheCleanupResult, String> {
+    let max_mb = state
+        .settings
+        .lock()
+        .map(|s| s.image_cache_max_mb)
+        .unwrap_or(200);
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let result = state
+        .images_dir
+        .enforce_limit(&db, image_cache_max_bytes(max_mb));
+    drop(db);
+    if result.removed_files > 0 {
+        let _ = app.emit("flinx://clipboard-updated", ());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
 pub(crate) fn get_paste_stack(state: State<'_, AppState>) -> Result<PasteStackSnapshot, String> {
     let ps = state.paste_stack.lock().map_err(|e| e.to_string())?;
     Ok(PasteStackSnapshot {

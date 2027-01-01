@@ -138,6 +138,7 @@ export interface UpdateInstallResult {
 
 export interface FlinxSettings {
   max_history: number;
+  image_cache_max_mb: number;
   ignored_apps: string[];
   workspace_roots: string[];
   custom_redact_rules: CustomRedactRule[];
@@ -363,6 +364,22 @@ export interface ScriptCommand {
   matched_indices?: number[];
   args?: string | null;
   rendered_preview?: string | null;
+  source?: "db" | "plugin" | string;
+  plugin_id?: string | null;
+  live_query?: boolean;
+}
+
+export interface LocalPlugin {
+  id: string;
+  title: string;
+  keyword: string;
+  description?: string | null;
+  shell: string;
+  mode: "script_filter" | "text" | string;
+  plugin_dir: string;
+  resolved_script: string;
+  resolved_working_dir?: string | null;
+  live_query: boolean;
 }
 
 export interface ScriptPreset {
@@ -381,6 +398,9 @@ export interface ScriptFilterItem {
   arg: string;
   action: "copy" | "paste" | "open_url" | "open_path" | string;
   badge?: string | null;
+  secondary_action?: "copy" | "paste" | "open_url" | "open_path" | string | null;
+  secondary_arg?: string | null;
+  secondary_label?: string | null;
 }
 
 export interface ScriptFilterResult {
@@ -425,4 +445,17 @@ export interface ImageMetadata {
   format: string;
   size_bytes: number;
   preview_data_url: string;
+}
+
+export interface ImageCacheStats {
+  file_count: number;
+  total_bytes: number;
+  max_bytes: number;
+}
+
+export interface ImageCacheCleanupResult {
+  removed_files: number;
+  freed_bytes: number;
+  remaining_files: number;
+  remaining_bytes: number;
 }

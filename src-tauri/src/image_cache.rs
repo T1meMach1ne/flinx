@@ -21,6 +21,21 @@ pub struct ImageMetadata {
     pub preview_data_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageCacheStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageCacheCleanupResult {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+    pub remaining_files: usize,
+    pub remaining_bytes: u64,
+}
+
 pub fn inspect_image(path: impl AsRef<Path>) -> Result<ImageMetadata, String> {
     let path_ref = path.as_ref();
     let meta = fs::metadata(path_ref).map_err(|e| e.to_string())?;
@@ -126,6 +141,21 @@ fn regular(meta: &fs::Metadata) -> bool {
         }
     }
     !meta.is_symlink()
+}
+
+fn is_managed_image_file(name: &str) -> bool {
+    if name.starts_with('.') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".png") else {
+        return false;
+    };
+    let digest_part = stem
+        .strip_prefix("clip_")
+        .or_else(|| stem.strip_prefix("snip_"))
+        .unwrap_or(stem);
+    digest_part.len() == 16 && digest_part.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl ImageCache {
@@ -254,6 +284,85 @@ impl ImageCache {
             if result.is_ok() || result.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
                 let _ = db.forget_image(&raw);
             }
+        }
+    }
+
+    pub fn stats(&self, max_bytes: u64) -> ImageCacheStats {
+        let Ok(_guards) = self.guard_root() else {
+            return ImageCacheStats {
+                file_count: 0,
+                total_bytes: 0,
+                max_bytes,
+            };
+        };
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return ImageCacheStats {
+                file_count: 0,
+                total_bytes: 0,
+                max_bytes,
+            };
+        };
+        let mut file_count = 0usize;
+        let mut total_bytes = 0u64;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !is_managed_image_file(name_str) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if !regular(&meta) || !meta.is_file() {
+                continue;
+            }
+            file_count += 1;
+            total_bytes = total_bytes.saturating_add(meta.len());
+        }
+        ImageCacheStats {
+            file_count,
+            total_bytes,
+            max_bytes,
+        }
+    }
+
+    pub fn enforce_limit(&self, db: &FlinxDb, max_bytes: u64) -> ImageCacheCleanupResult {
+        let before = self.stats(max_bytes);
+        self.collect(db);
+        let mut current = self.stats(max_bytes);
+        if current.total_bytes > max_bytes {
+            if let Ok(candidates) = db.list_unpinned_image_items_oldest() {
+                for (id, content) in candidates {
+                    let is_leased = Path::new(&content)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .map(|name| {
+                            self.session
+                                .lock()
+                                .map(|active| active.contains(&name))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if is_leased {
+                        continue;
+                    }
+                    if db.delete_clipboard_item(id).is_ok() {
+                        self.collect(db);
+                        current = self.stats(max_bytes);
+                        if current.total_bytes <= max_bytes {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        ImageCacheCleanupResult {
+            removed_files: before.file_count.saturating_sub(current.file_count),
+            freed_bytes: before.total_bytes.saturating_sub(current.total_bytes),
+            remaining_files: current.file_count,
+            remaining_bytes: current.total_bytes,
         }
     }
 }
@@ -590,6 +699,65 @@ mod tests {
             drop(lock);
             cache.collect(db);
             assert!(!path.exists());
+        });
+    }
+
+    #[test]
+    fn stats_counts_only_managed_regular_images_and_skips_temp_files() {
+        fixture(|_, cache, db| {
+            let img1 = cache.store(db, "", b"image-one-bytes").unwrap();
+            let img2 = cache.store(db, "clip_", b"image-two-bytes-longer").unwrap();
+            let tmp = cache.root.join(".flinx-123-0.tmp");
+            let other = cache.root.join("notes.txt");
+            let foreign_png = cache.root.join("custom.png");
+            fs::write(&tmp, b"temporary-data").unwrap();
+            fs::write(&other, b"unrelated-file").unwrap();
+            fs::write(&foreign_png, b"not-managed-png").unwrap();
+
+            let stats = cache.stats(1024);
+            assert_eq!(stats.file_count, 2);
+            assert_eq!(
+                stats.total_bytes,
+                fs::metadata(&img1).unwrap().len() + fs::metadata(&img2).unwrap().len()
+            );
+            assert_eq!(stats.max_bytes, 1024);
+        });
+    }
+
+    #[test]
+    fn enforce_limit_evicts_oldest_unpinned_and_preserves_pinned_and_leased() {
+        fixture(|_, cache, db| {
+            let payload_a = vec![b'a'; 100];
+            let payload_b = vec![b'b'; 100];
+            let payload_c = vec![b'c'; 100];
+            let payload_d = vec![b'd'; 100];
+
+            let path_a = cache.store(db, "", &payload_a).unwrap();
+            let _id_a = record(db, &path_a, &payload_a, 0);
+
+            let path_b = cache.store(db, "", &payload_b).unwrap();
+            let id_b = record(db, &path_b, &payload_b, 0);
+            db.toggle_pin_clipboard(id_b).unwrap();
+
+            let path_c = cache.store(db, "", &payload_c).unwrap();
+            let _id_c = record(db, &path_c, &payload_c, 0);
+            cache.retain(&path_c);
+
+            let path_d = cache.store(db, "", &payload_d).unwrap();
+            let _id_d = record(db, &path_d, &payload_d, 0);
+
+            // Total is 400 bytes; limit to 250 bytes -> should evict A (100B),
+            // skip B (pinned) and C (session lease), then evict D (100B) -> remaining 200B.
+            let res = cache.enforce_limit(db, 250);
+            assert_eq!(res.removed_files, 2);
+            assert_eq!(res.freed_bytes, 200);
+            assert_eq!(res.remaining_files, 2);
+            assert_eq!(res.remaining_bytes, 200);
+
+            assert!(!path_a.exists());
+            assert!(path_b.exists());
+            assert!(path_c.exists());
+            assert!(!path_d.exists());
         });
     }
 }

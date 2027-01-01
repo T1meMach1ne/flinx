@@ -623,6 +623,19 @@ impl FlinxDb {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn list_unpinned_image_items_oldest(&self) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, content
+            FROM clipboard_items
+            WHERE kind = 'image' AND pinned = 0
+            ORDER BY updated_at ASC, id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn delete_clipboard_item(&self, id: i64) -> Result<(), DbError> {
         self.conn
             .execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])?;

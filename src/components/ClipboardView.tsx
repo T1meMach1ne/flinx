@@ -1,6 +1,11 @@
 import { isMac, primary, primaryPressed, stackKey } from "../platform";
 import ClipboardDiff from "./ClipboardDiff";
-import { extractCssColor, extractSourceApps, filterBySourceApp } from "./clipboardHelpers";
+import {
+  type ClipboardKindFilter,
+  extractCssColor,
+  extractSourceApps,
+  filterClipboardItems,
+} from "./clipboardHelpers";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -49,11 +54,13 @@ interface ClipboardViewProps {
   onRefreshStatus?: () => void;
 }
 
-const KIND_FILTERS: { id: string; label: string }[] = [
+const KIND_FILTERS: { id: ClipboardKindFilter; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "text", label: "文本" },
   { id: "code", label: "代码" },
   { id: "image", label: "图片" },
+  { id: "link", label: "链接" },
+  { id: "color", label: "颜色" },
 ];
 
 const QUICK_TAGS = ["工作", "代码", "SQL", "Prompt", "常用"];
@@ -89,7 +96,7 @@ export default function ClipboardView({
   onRefreshStatus,
 }: ClipboardViewProps) {
   const [items, setItems] = useState<ClipboardItem[]>([]);
-  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [kindFilter, setKindFilter] = useState<ClipboardKindFilter>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
   const [sourceAppFilter, setSourceAppFilter] = useState<string>("all");
   const [tags, setTags] = useState<string[]>([]);
@@ -166,7 +173,10 @@ export default function ClipboardView({
     try {
       const list = await invoke<ClipboardItem[]>("list_clipboard", {
         query: query.trim() || null,
-        kindFilter: kindFilter === "all" ? null : kindFilter,
+        kindFilter:
+          kindFilter === "all" || kindFilter === "link" || kindFilter === "color"
+            ? null
+            : kindFilter,
         tagFilter: tagFilter === "all" ? null : tagFilter,
         limit: 2000,
       });
@@ -216,10 +226,13 @@ export default function ClipboardView({
     };
   }, [loadItems, loadPasteStack]);
 
-  const sourceApps = useMemo(() => extractSourceApps(items), [items]);
+  const sourceApps = useMemo(
+    () => extractSourceApps(filterClipboardItems(items, kindFilter, "all")),
+    [items, kindFilter]
+  );
   const displayItems = useMemo(
-    () => filterBySourceApp(items, sourceAppFilter),
-    [items, sourceAppFilter]
+    () => filterClipboardItems(items, kindFilter, sourceAppFilter),
+    [items, kindFilter, sourceAppFilter]
   );
 
   useEffect(() => {
@@ -326,7 +339,7 @@ export default function ClipboardView({
         else cancelMulti();
         return;
       }
-      if (items.length === 0 || e.isComposing || (e.target instanceof HTMLElement && e.target.closest("select,button:not([data-clip-row])"))) return;
+      if (displayItems.length === 0 || e.isComposing || (e.target instanceof HTMLElement && e.target.closest("select,button:not([data-clip-row])"))) return;
       if (primaryPressed(e) && e.code === "Space" && selected && selected.kind !== "image") {
         e.preventDefault();
         if (!e.repeat) toggleMark(selected.id);
@@ -334,7 +347,7 @@ export default function ClipboardView({
       }
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setSelectedIdx((i) => Math.min(i + 1, items.length - 1));
+        setSelectedIdx((i) => Math.min(i + 1, displayItems.length - 1));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIdx((i) => Math.max(i - 1, 0));
@@ -349,7 +362,7 @@ export default function ClipboardView({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [items.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu, multi, comparing, marked.length]);
+  }, [displayItems.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu, multi, comparing, marked.length]);
 
   const handleTogglePrivacyMask = async () => {
     const next = !privacyMask;

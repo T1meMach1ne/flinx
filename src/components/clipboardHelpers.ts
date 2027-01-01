@@ -1,4 +1,7 @@
 import type { ClipboardItem } from "../types/flinx";
+import { webAddress } from "./textCommands";
+
+export type ClipboardKindFilter = "all" | "text" | "code" | "image" | "link" | "color";
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const RGB_COLOR_RE =
@@ -16,6 +19,13 @@ export function extractCssColor(raw: string): string | null {
     return trimmed;
   }
   return null;
+}
+
+/**
+ * Detect if a clipboard string is a single-line web URL or bare domain/localhost.
+ */
+export function isClipboardUrl(raw: string): boolean {
+  return webAddress(raw) !== null;
 }
 
 /**
@@ -39,4 +49,23 @@ export function extractSourceApps(items: ClipboardItem[]): string[] {
 export function filterBySourceApp(items: ClipboardItem[], appFilter: string): ClipboardItem[] {
   if (!appFilter || appFilter === "all") return items;
   return items.filter((item) => (item.source_app ?? "").trim() === appFilter);
+}
+
+/**
+ * Filter clipboard items by source application and kind filter (including link/color).
+ */
+export function filterClipboardItems(
+  items: ClipboardItem[],
+  kindFilter: ClipboardKindFilter,
+  sourceAppFilter: string
+): ClipboardItem[] {
+  const byApp = filterBySourceApp(items, sourceAppFilter);
+  if (kindFilter === "all") return byApp;
+  if (kindFilter === "link") {
+    return byApp.filter((item) => item.kind !== "image" && isClipboardUrl(item.content));
+  }
+  if (kindFilter === "color") {
+    return byApp.filter((item) => item.kind !== "image" && extractCssColor(item.content) !== null);
+  }
+  return byApp.filter((item) => item.kind === kindFilter);
 }

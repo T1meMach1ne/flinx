@@ -13,11 +13,13 @@ import {
   CloudUpload,
   Download,
   ExternalLink,
+  FolderOpen,
   Globe,
   Keyboard,
   Lock,
   ChevronDown,
   Plus,
+  Puzzle,
   RefreshCw,
   Save,
   Shield,
@@ -28,6 +30,9 @@ import type {
   AppStatus,
   CustomRedactRule,
   FlinxSettings,
+  ImageCacheCleanupResult,
+  ImageCacheStats,
+  LocalPlugin,
   SaveSettingsResponse,
   ShortcutConfig,
   SyncImportSummary,
@@ -132,6 +137,10 @@ export default function SettingsView({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState("");
+  const [imageCacheStats, setImageCacheStats] = useState<ImageCacheStats | null>(null);
+  const [cleaningCache, setCleaningCache] = useState(false);
+  const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([]);
+  const [loadingPlugins, setLoadingPlugins] = useState(false);
   const handledTriggerRef = useRef(0);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
@@ -249,11 +258,65 @@ export default function SettingsView({
     }
   };
 
+  const loadImageCacheStats = useCallback(async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      setImageCacheStats({
+        file_count: 0,
+        total_bytes: 0,
+        max_bytes: 200 * 1024 * 1024,
+      });
+      return;
+    }
+    try {
+      const stats = await invoke<ImageCacheStats>("get_image_cache_stats");
+      setImageCacheStats(stats);
+    } catch {
+      // ignore outside Tauri
+    }
+  }, []);
+
+  const loadLocalPlugins = useCallback(async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      setLocalPlugins([]);
+      return;
+    }
+    setLoadingPlugins(true);
+    try {
+      const plugins = await invoke<LocalPlugin[]>("list_local_plugins");
+      setLocalPlugins(plugins);
+    } catch {
+      // ignore outside Tauri
+    } finally {
+      setLoadingPlugins(false);
+    }
+  }, []);
+
+  const handleOpenPluginsDir = async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      onNotify("仅桌面端支持打开本地插件目录");
+      return;
+    }
+    try {
+      const dir = await invoke<string>("open_plugins_dir");
+      onNotify(`已打开插件目录：${dir}`);
+    } catch (e) {
+      onNotify(`打开插件目录失败：${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (active) {
+      void loadImageCacheStats();
+      void loadLocalPlugins();
+    }
+  }, [active, loadImageCacheStats, loadLocalPlugins]);
+
   useEffect(() => {
     if (!active || saved) return;
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       const fallback: FlinxSettings = {
         max_history: 500,
+        image_cache_max_mb: 200,
         ignored_apps: ["1password.exe", "bitwarden.exe", "keepass.exe", "flinx.exe"],
         workspace_roots: ["D:\\JavaProject"],
         custom_redact_rules: [],
@@ -334,6 +397,7 @@ export default function SettingsView({
       loadSnapshot(resp.settings);
       setConflicts(resp.shortcut_conflicts);
       onRefreshStatus();
+      void loadImageCacheStats();
       if (resp.shortcut_conflicts.length > 0) {
         onNotify(`设置已保存，但存在 ${resp.shortcut_conflicts.length} 个快捷键冲突`);
       } else {
@@ -400,9 +464,35 @@ export default function SettingsView({
     try {
       const count = await invoke<number>("clear_unpinned_clipboard");
       onRefreshStatus();
+      void loadImageCacheStats();
       onNotify(`已清空 ${count} 条未置顶剪贴板记录`);
     } catch (error) {
       onNotify(`清空失败：${String(error)}`);
+    }
+  };
+
+  const handleCleanupImageCache = async () => {
+    if (cleaningCache) return;
+    setCleaningCache(true);
+    try {
+      const res = await invoke<ImageCacheCleanupResult>("cleanup_image_cache");
+      setImageCacheStats((prev) => ({
+        file_count: res.remaining_files,
+        total_bytes: res.remaining_bytes,
+        max_bytes: prev?.max_bytes ?? (settings.image_cache_max_mb || 200) * 1024 * 1024,
+      }));
+      onRefreshStatus();
+      if (res.removed_files > 0) {
+        onNotify(
+          `已清理 ${res.removed_files} 个图片缓存，释放 ${(res.freed_bytes / (1024 * 1024)).toFixed(1)} MB`
+        );
+      } else {
+        onNotify("当前图片缓存未超出上限，无需清理");
+      }
+    } catch (error) {
+      onNotify(`清理图片缓存失败：${String(error)}`);
+    } finally {
+      setCleaningCache(false);
     }
   };
 
@@ -838,6 +928,42 @@ export default function SettingsView({
                   className="w-20 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-right font-mono text-zinc-200 tabular-nums focus:border-amber-400/50 focus:outline-none"
                 />
               </div>
+              <div className="space-y-2 rounded-xl border border-white/8 bg-black/25 p-3">
+                <div className="flex items-center justify-between text-zinc-300">
+                  <span>图片缓存上限 (MB)</span>
+                  <input
+                    aria-label="图片缓存上限 (MB)"
+                    type="number"
+                    min={20}
+                    max={4096}
+                    value={settings.image_cache_max_mb ?? 200}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        image_cache_max_mb: Number(e.target.value) || 200,
+                      })
+                    }
+                    className="w-24 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-right font-mono text-zinc-200 tabular-nums focus:border-amber-400/50 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <span className="tabular-nums">
+                    当前占用：
+                    {imageCacheStats
+                      ? `${imageCacheStats.file_count} 个文件 · ${(imageCacheStats.total_bytes / (1024 * 1024)).toFixed(1)} MB / ${Math.round(imageCacheStats.max_bytes / (1024 * 1024))} MB`
+                      : "读取中…"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCleanupImageCache()}
+                    disabled={cleaningCache}
+                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>{cleaningCache ? "清理中…" : "立即清理"}</span>
+                  </button>
+                </div>
+              </div>
               <label className="block space-y-1">
                 <div className="font-medium text-zinc-200">{isMac ? "剪贴板排除应用（Bundle ID，逗号分隔）" : "剪贴板与文本展开排除进程（逗号分隔）"}</div>
                 <textarea
@@ -1010,6 +1136,79 @@ export default function SettingsView({
                   )}
                 </div>
               )}
+            </section>
+
+            <section className="space-y-3 py-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 font-semibold text-zinc-100">
+                  <Puzzle size={16} className="text-amber-400" /> 本地插件目录
+                </h3>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void loadLocalPlugins()}
+                    disabled={loadingPlugins}
+                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingPlugins ? "animate-spin" : ""}`} />
+                    <span>刷新插件</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenPluginsDir()}
+                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>打开插件目录</span>
+                  </button>
+                </div>
+              </div>
+
+              {localPlugins.length === 0 ? (
+                <div className="rounded-xl border border-white/8 bg-black/25 px-3 py-2.5 text-xs text-zinc-400">
+                  暂未检测到本地插件。点击「打开插件目录」并在其中创建子目录与{" "}
+                  <code className="font-mono text-zinc-200">manifest.json</code> 即可自动加载。
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {localPlugins.map((p) => (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-white/8 bg-black/25 px-3 py-2 text-xs space-y-0.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-zinc-100">{p.title}</span>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[11px] text-emerald-300">
+                          {p.keyword}
+                        </span>
+                        <span className="rounded bg-white/8 px-1.5 py-0.2 font-mono text-[10px] text-zinc-300">
+                          {p.mode === "text" ? "text" : "script_filter"}
+                        </span>
+                        {p.live_query && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[10px] text-sky-300">
+                            实时查询
+                          </span>
+                        )}
+                      </div>
+                      {p.description && (
+                        <div className="text-zinc-400">{p.description}</div>
+                      )}
+                      <div className="truncate font-mono text-[11px] text-zinc-500" title={p.plugin_dir}>
+                        {p.plugin_dir}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-white/8 bg-black/20 p-2.5 text-[11px] text-zinc-400 space-y-1">
+                <div>
+                  目录结构：<code className="font-mono text-zinc-300">&lt;data_dir&gt;/plugins/&lt;name&gt;/manifest.json</code>（仅加载该插件目录内脚本，不写入数据库或同步包）
+                </div>
+                <div className="font-mono text-[10.5px] text-zinc-500 break-all">
+                  {`{ "id": "demo", "title": "示例插件", "keyword": "demo", "shell": "powershell", "entry": "run.ps1", "mode": "script_filter", "live_query": true }`}
+                </div>
+              </div>
             </section>
 
             <section className="space-y-3 py-4">
