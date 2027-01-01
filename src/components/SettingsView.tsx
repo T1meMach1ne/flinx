@@ -723,31 +723,9 @@ export default function SettingsView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-zinc-400">下载镜像</span>
-                <input
-                  value={settings.update_mirror ?? ""}
-                  onChange={(e) => setSettings({ ...settings, update_mirror: e.target.value })}
-                  placeholder="留空直连 GitHub，或填写如 https://gh-proxy.com/"
-                  className="min-w-[220px] flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1 font-mono text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setSettings({ ...settings, update_mirror: "https://gh-proxy.com/" })}
-                  className="flinx-pressable rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-300 hover:bg-white/10"
-                >
-                  国内镜像
-                </button>
-                {settings.update_mirror && (
-                  <button
-                    type="button"
-                    onClick={() => setSettings({ ...settings, update_mirror: "" })}
-                    className="flinx-pressable rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-                  >
-                    恢复直连
-                  </button>
-                )}
-              </div>
+              <p className="text-xs text-zinc-400">
+                自动多路加速检测与 SHA-256 完整性校验，无需手动配置下载镜像。
+              </p>
 
               {updateInfo?.has_update && (
                 <div className="space-y-2 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3">

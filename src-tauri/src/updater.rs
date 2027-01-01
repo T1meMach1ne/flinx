@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -13,6 +14,37 @@ pub const LATEST_MANIFEST_URL: &str =
     "https://github.com/T1meMach1ne/flinx/releases/latest/download/latest.json";
 pub const GITHUB_LATEST_API_URL: &str =
     "https://api.github.com/repos/T1meMach1ne/flinx/releases/latest";
+pub const DEFAULT_MIRRORS: &[&str] = &[
+    "https://edgeone.gh-proxy.org/",
+    "https://hk.gh-proxy.org/",
+    "https://gh-proxy.org/",
+];
+pub const REMOTE_MIRROR_CONFIG_URLS: &[&str] = &[
+    "https://gcore.jsdelivr.net/gh/T1meMach1ne/flinx@main/update-mirrors.json",
+    "https://testingcf.jsdelivr.net/gh/T1meMach1ne/flinx@main/update-mirrors.json",
+    "https://cdn.jsdelivr.net/gh/T1meMach1ne/flinx@main/update-mirrors.json",
+    "https://fastly.jsdelivr.net/gh/T1meMach1ne/flinx@main/update-mirrors.json",
+];
+
+static LAST_WORKING_MIRROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn remember_working_mirror(prefix: &str) {
+    let lock = LAST_WORKING_MIRROR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(prefix.to_string());
+    }
+}
+
+fn load_working_mirror() -> Option<String> {
+    let lock = LAST_WORKING_MIRROR.get_or_init(|| Mutex::new(None));
+    lock.lock().ok().and_then(|g| g.clone())
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteMirrorConfig {
+    #[serde(default)]
+    mirrors: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateAssetInfo {
@@ -181,6 +213,71 @@ pub fn apply_mirror(raw_url: &str, mirror_prefix: &str) -> String {
     format!("{prefix}{raw_url}")
 }
 
+pub fn parse_remote_mirror_list(raw: &str) -> Vec<String> {
+    let parsed: RemoteMirrorConfig = match serde_json::from_str(raw) {
+        Ok(cfg) => cfg,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in parsed.mirrors {
+        let sanitized = sanitize_mirror_prefix(&item);
+        if !sanitized.is_empty() && !out.contains(&sanitized) {
+            out.push(sanitized);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn build_candidate_prefixes(
+    preferred: Option<&str>,
+    user_mirror: &str,
+    extra_mirrors: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |val: String| {
+        if !out.contains(&val) {
+            out.push(val);
+        }
+    };
+
+    if let Some(p) = preferred {
+        if p.is_empty() {
+            push_unique(String::new());
+        } else {
+            let s = sanitize_mirror_prefix(p);
+            if !s.is_empty() {
+                push_unique(s);
+            }
+        }
+    }
+
+    let user = sanitize_mirror_prefix(user_mirror);
+    if !user.is_empty() {
+        push_unique(user);
+    }
+
+    for m in extra_mirrors {
+        let s = sanitize_mirror_prefix(m);
+        if !s.is_empty() {
+            push_unique(s);
+        }
+    }
+
+    for &m in DEFAULT_MIRRORS {
+        let s = sanitize_mirror_prefix(m);
+        if !s.is_empty() {
+            push_unique(s);
+        }
+    }
+
+    // Direct GitHub as fallback
+    push_unique(String::new());
+    out
+}
+
 fn is_trusted_download_url(raw_url: &str) -> bool {
     let repo_prefix = format!("https://github.com/{GITHUB_REPO}/releases/download/");
     raw_url.starts_with(&repo_prefix)
@@ -234,13 +331,75 @@ fn match_github_asset(assets: &[GitHubReleaseAsset], platform_key: &str) -> Opti
     })
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+fn build_http_client(connect_secs: u64, timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(format!("Flinx/{}", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(connect_secs))
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+}
+
+async fn fetch_remote_mirrors(client: &reqwest::Client) -> Vec<String> {
+    for &url in REMOTE_MIRROR_CONFIG_URLS {
+        if let Ok(resp) = client.get(url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text().await {
+                    let parsed = parse_remote_mirror_list(&body);
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+async fn try_fetch_manifest(
+    client: &reqwest::Client,
+    prefix: &str,
+) -> Result<ReleaseManifest, String> {
+    let manifest_url = apply_mirror(LATEST_MANIFEST_URL, prefix);
+    let resp = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("连接失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    resp.json::<ReleaseManifest>()
+        .await
+        .map_err(|e| format!("解析 latest.json 失败: {e}"))
+}
+
+fn manifest_to_check_result(
+    manifest: ReleaseManifest,
+    current_version: String,
+    platform_key: String,
+) -> UpdateCheckResult {
+    let latest_version = normalize_version(&manifest.version);
+    let tag = manifest
+        .tag
+        .unwrap_or_else(|| format!("v{latest_version}"));
+    let release_url = manifest
+        .release_url
+        .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}"));
+    let has_update = compare_versions(&latest_version, &current_version) == Ordering::Greater;
+    let asset = manifest.platforms.get(&platform_key).cloned();
+    UpdateCheckResult {
+        current_version,
+        latest_version,
+        has_update,
+        tag,
+        published_at: manifest.published_at,
+        notes: manifest.notes.unwrap_or_default(),
+        release_url,
+        platform_key,
+        asset,
+        checked_at: Utc::now().timestamp_millis(),
+    }
 }
 
 pub async fn check_for_updates(
@@ -249,40 +408,48 @@ pub async fn check_for_updates(
 ) -> Result<UpdateCheckResult, String> {
     let current_version = normalize_version(env!("CARGO_PKG_VERSION"));
     let platform_key = current_platform_key(portable_mode).to_string();
-    let client = build_http_client(20)?;
+    let client = build_http_client(5, 8)?;
 
-    let manifest_url = apply_mirror(LATEST_MANIFEST_URL, mirror_prefix);
-    let manifest_err = match client.get(&manifest_url).send().await {
-        Ok(resp) if resp.status().is_success() => match resp.json::<ReleaseManifest>().await {
+    let preferred = load_working_mirror();
+    let initial_candidates = build_candidate_prefixes(preferred.as_deref(), mirror_prefix, &[]);
+    let mut last_err: Option<String> = None;
+
+    for prefix in &initial_candidates {
+        match try_fetch_manifest(&client, prefix).await {
             Ok(manifest) => {
-                let latest_version = normalize_version(&manifest.version);
-                let tag = manifest
-                    .tag
-                    .unwrap_or_else(|| format!("v{latest_version}"));
-                let release_url = manifest.release_url.unwrap_or_else(|| {
-                    format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
-                });
-                let has_update =
-                    compare_versions(&latest_version, &current_version) == Ordering::Greater;
-                let asset = manifest.platforms.get(&platform_key).cloned();
-                return Ok(UpdateCheckResult {
+                remember_working_mirror(prefix);
+                return Ok(manifest_to_check_result(
+                    manifest,
                     current_version,
-                    latest_version,
-                    has_update,
-                    tag,
-                    published_at: manifest.published_at,
-                    notes: manifest.notes.unwrap_or_default(),
-                    release_url,
                     platform_key,
-                    asset,
-                    checked_at: Utc::now().timestamp_millis(),
-                });
+                ));
             }
-            Err(e) => Some(format!("解析 latest.json 失败: {e}")),
-        },
-        Ok(resp) => Some(format!("latest.json 返回 HTTP {}", resp.status().as_u16())),
-        Err(e) => Some(format!("获取 latest.json 失败: {e}")),
-    };
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    // All built-in candidates failed: fetch remote mirror config from jsDelivr and retry new mirrors
+    let remote_mirrors = fetch_remote_mirrors(&client).await;
+    for prefix in &remote_mirrors {
+        if initial_candidates.contains(prefix) {
+            continue;
+        }
+        match try_fetch_manifest(&client, prefix).await {
+            Ok(manifest) => {
+                remember_working_mirror(prefix);
+                return Ok(manifest_to_check_result(
+                    manifest,
+                    current_version,
+                    platform_key,
+                ));
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
 
     // Fallback to GitHub Releases API (supports releases published before latest.json existed)
     let api_resp = client
@@ -291,16 +458,16 @@ pub async fn check_for_updates(
         .send()
         .await
         .map_err(|e| {
-            let extra = manifest_err
+            let extra = last_err
                 .as_deref()
                 .map(|m| format!("（{m}）"))
                 .unwrap_or_default();
-            format!("无法连接 GitHub 检查更新: {e}{extra}")
+            format!("所有更新线路均不可用: {e}{extra}")
         })?;
 
     if !api_resp.status().is_success() {
         let code = api_resp.status().as_u16();
-        let extra = manifest_err
+        let extra = last_err
             .as_deref()
             .map(|m| format!("；{m}"))
             .unwrap_or_default();
@@ -358,23 +525,15 @@ fn emit_progress(
     );
 }
 
-pub async fn download_and_install_update(
+async fn try_download_with_prefix(
     app: &AppHandle,
+    client: &reqwest::Client,
     asset: &UpdateAssetInfo,
-    portable_mode: bool,
-    mirror_prefix: &str,
-) -> Result<UpdateInstallResult, String> {
-    if !is_trusted_download_url(&asset.url) {
-        return Err(format!("拒绝从非官方来源下载安装包: {}", asset.url));
-    }
-
-    let safe_name = sanitize_asset_filename(&asset.name)?;
-    let download_url = apply_mirror(&asset.url, mirror_prefix);
-    let update_dir = std::env::temp_dir().join("flinx-update");
-    std::fs::create_dir_all(&update_dir).map_err(|e| format!("创建临时更新目录失败: {e}"))?;
-    let target_path = update_dir.join(&safe_name);
-    let part_path = update_dir.join(format!("{safe_name}.part"));
-
+    safe_name: &str,
+    part_path: &Path,
+    prefix: &str,
+) -> Result<(), String> {
+    let download_url = apply_mirror(&asset.url, prefix);
     emit_progress(
         app,
         "downloading",
@@ -384,12 +543,11 @@ pub async fn download_and_install_update(
         format!("正在连接下载 {safe_name}..."),
     );
 
-    let client = build_http_client(600)?;
     let mut resp = client
         .get(&download_url)
         .send()
         .await
-        .map_err(|e| format!("下载更新包失败: {e}"))?;
+        .map_err(|e| format!("连接下载源失败: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(format!("下载更新包返回 HTTP {}", resp.status().as_u16()));
@@ -397,7 +555,7 @@ pub async fn download_and_install_update(
 
     let total_bytes = resp.content_length().or(asset.size);
     let mut file =
-        std::fs::File::create(&part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        std::fs::File::create(part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
@@ -452,9 +610,74 @@ pub async fn download_and_install_update(
         );
         let actual_hash = hex_lower(&hasher.finalize());
         if !actual_hash.eq_ignore_ascii_case(expected_hash) {
-            let _ = std::fs::remove_file(&part_path);
-            return Err("安装包 SHA-256 校验不匹配，已中止安装".to_string());
+            let _ = std::fs::remove_file(part_path);
+            return Err("安装包 SHA-256 校验不匹配，已切换下一线路".to_string());
         }
+    }
+
+    Ok(())
+}
+
+pub async fn download_and_install_update(
+    app: &AppHandle,
+    asset: &UpdateAssetInfo,
+    portable_mode: bool,
+    mirror_prefix: &str,
+) -> Result<UpdateInstallResult, String> {
+    if !is_trusted_download_url(&asset.url) {
+        return Err(format!("拒绝从非官方来源下载安装包: {}", asset.url));
+    }
+
+    let safe_name = sanitize_asset_filename(&asset.name)?;
+    let update_dir = std::env::temp_dir().join("flinx-update");
+    std::fs::create_dir_all(&update_dir).map_err(|e| format!("创建临时更新目录失败: {e}"))?;
+    let target_path = update_dir.join(&safe_name);
+    let part_path = update_dir.join(format!("{safe_name}.part"));
+
+    let client = build_http_client(8, 600)?;
+    let probe_client = build_http_client(5, 8)?;
+    let preferred = load_working_mirror();
+    let initial_candidates = build_candidate_prefixes(preferred.as_deref(), mirror_prefix, &[]);
+
+    let mut last_err = String::new();
+    let mut downloaded_ok = false;
+
+    for prefix in &initial_candidates {
+        match try_download_with_prefix(app, &client, asset, &safe_name, &part_path, prefix).await {
+            Ok(()) => {
+                remember_working_mirror(prefix);
+                downloaded_ok = true;
+                break;
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part_path);
+                last_err = e;
+            }
+        }
+    }
+
+    if !downloaded_ok {
+        let remote_mirrors = fetch_remote_mirrors(&probe_client).await;
+        for prefix in &remote_mirrors {
+            if initial_candidates.contains(prefix) {
+                continue;
+            }
+            match try_download_with_prefix(app, &client, asset, &safe_name, &part_path, prefix).await {
+                Ok(()) => {
+                    remember_working_mirror(prefix);
+                    downloaded_ok = true;
+                    break;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part_path);
+                    last_err = e;
+                }
+            }
+        }
+    }
+
+    if !downloaded_ok {
+        return Err(format!("所有更新线路下载均失败: {last_err}"));
     }
 
     if target_path.exists() {
@@ -717,5 +940,41 @@ mod tests {
             match_github_asset(&assets, "macos-aarch64-dmg").unwrap().name,
             "Flinx_0.2.0_aarch64.dmg"
         );
+    }
+
+    #[test]
+    fn parses_remote_mirror_list_and_builds_deduped_candidates() {
+        let raw = r#"{
+            "mirrors": [
+                "https://edgeone.gh-proxy.org",
+                "javascript:alert(1)",
+                "https://edgeone.gh-proxy.org/",
+                "https://hk.gh-proxy.org/"
+            ]
+        }"#;
+        let parsed = parse_remote_mirror_list(raw);
+        assert_eq!(
+            parsed,
+            vec![
+                "https://edgeone.gh-proxy.org/".to_string(),
+                "https://hk.gh-proxy.org/".to_string(),
+            ]
+        );
+        assert!(parse_remote_mirror_list("not json").is_empty());
+
+        let candidates = build_candidate_prefixes(
+            Some("https://hk.gh-proxy.org/"),
+            "https://custom.example.com",
+            &["https://extra.example.com/".to_string()],
+        );
+        assert_eq!(candidates[0], "https://hk.gh-proxy.org/");
+        assert_eq!(candidates[1], "https://custom.example.com/");
+        assert_eq!(candidates[2], "https://extra.example.com/");
+        assert_eq!(candidates.last().map(String::as_str), Some(""));
+        let unique_count = candidates
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert_eq!(unique_count, candidates.len());
     }
 }
