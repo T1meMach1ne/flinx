@@ -2,13 +2,13 @@ Unicode True
 !include "MUI2.nsh"
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "0.4.0"
+  !define PRODUCT_VERSION "0.4.1"
 !endif
 !ifndef EXE_SOURCE
   !define EXE_SOURCE "..\target\release\flinx.exe"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "..\target\release\bundle\nsis\Flinx-v0.4.0-x64-setup.exe"
+  !define OUT_FILE "..\target\release\bundle\nsis\Flinx-v0.4.1-x64-setup.exe"
 !endif
 
 Name "Flinx ${PRODUCT_VERSION}"
