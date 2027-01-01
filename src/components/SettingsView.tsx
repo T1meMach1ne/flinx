@@ -696,7 +696,7 @@ export default function SettingsView({
                   <ArrowUpCircle size={16} className="shrink-0 text-amber-400" />
                   <span className="font-medium">软件更新</span>
                   <span className="rounded-full bg-white/8 px-2 py-0.5 font-mono text-xs text-zinc-300">
-                    v{status?.version ?? "0.3.0"}
+                    v{status?.version ?? "0.4.0"}
                   </span>
                   <span className="rounded-full bg-white/6 px-2 py-0.5 text-xs text-zinc-400">
                     {isMac ? "macOS" : settings.portable_mode ? "便携版" : "安装版"}
