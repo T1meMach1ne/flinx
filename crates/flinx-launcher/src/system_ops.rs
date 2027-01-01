@@ -1,6 +1,8 @@
 ﻿use crate::{compute_pinyin, AppEntry, GitProject, LauncherError};
+#[cfg(windows)]
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -42,6 +42,21 @@ pub fn resolve_everything_cli(custom_path: &str) -> Option<PathBuf> {
     None
 }
 
+fn split_path_name_and_parent(line: &str) -> (String, String) {
+    let trimmed = line.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return (line.to_string(), String::new());
+    }
+    match trimmed.rfind(['\\', '/']) {
+        Some(idx) => {
+            let name = trimmed[idx + 1..].to_string();
+            let parent = trimmed[..idx].to_string();
+            (name, parent)
+        }
+        None => (trimmed.to_string(), String::new()),
+    }
+}
+
 pub fn parse_everything_lines(stdout: &str, limit: usize) -> Vec<FileEntry> {
     let mut out = Vec::new();
     for raw in stdout.lines() {
@@ -52,16 +67,8 @@ pub fn parse_everything_lines(stdout: &str, limit: usize) -> Vec<FileEntry> {
         if line.is_empty() {
             continue;
         }
-        let p = Path::new(line);
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| line.to_string());
-        let parent = p
-            .parent()
-            .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let is_dir = p.is_dir();
+        let (name, parent) = split_path_name_and_parent(line);
+        let is_dir = Path::new(line).is_dir();
         out.push(FileEntry {
             name,
             path: line.to_string(),
