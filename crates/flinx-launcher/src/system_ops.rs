@@ -263,8 +263,10 @@ fn collect_registry_app_paths(out: &mut HashMap<String, AppEntry>) {
 
             if q_ok && (val_type == REG_SZ || val_type == REG_EXPAND_SZ) && val_len >= 2 {
                 let u16_slice: Vec<u16> = val_buf[..val_len as usize]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_le_bytes(c))
                     .take_while(|&w| w != 0)
                     .collect();
                 let exe_path = String::from_utf16_lossy(&u16_slice)
@@ -374,14 +376,14 @@ pub fn extract_file_icon_data_url(path: &str) -> Option<String> {
                 if lines > 0 {
                     // Convert BGRA -> RGBA
                     let mut has_alpha = false;
-                    for px in bgra.chunks_exact_mut(4) {
+                    for px in bgra.as_chunks_mut::<4>().0 {
                         px.swap(0, 2);
                         if px[3] != 0 {
                             has_alpha = true;
                         }
                     }
                     if !has_alpha {
-                        for px in bgra.chunks_exact_mut(4) {
+                        for px in bgra.as_chunks_mut::<4>().0 {
                             px[3] = 255;
                         }
                     }
