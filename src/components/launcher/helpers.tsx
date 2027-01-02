@@ -5,15 +5,26 @@ export function HighlightedText({ text, indices }: { text: string; indices?: num
     return <>{text}</>;
   }
   const set = new Set(indices);
+  const chars = Array.from(text);
+  const runs: { hit: boolean; text: string }[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const hit = set.has(i);
+    const prev = runs[runs.length - 1];
+    if (prev && prev.hit === hit) {
+      prev.text += chars[i];
+    } else {
+      runs.push({ hit, text: chars[i] });
+    }
+  }
   return (
     <>
-      {Array.from(text).map((ch, i) =>
-        set.has(i) ? (
+      {runs.map((seg, i) =>
+        seg.hit ? (
           <span key={i} className="font-semibold text-amber-300">
-            {ch}
+            {seg.text}
           </span>
         ) : (
-          <span key={i}>{ch}</span>
+          seg.text
         )
       )}
     </>

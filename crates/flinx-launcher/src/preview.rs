@@ -67,8 +67,8 @@ pub fn preview_file(path: &str) -> Result<FilePreview, LauncherError> {
                 }
             }
         }
-        dirs.sort_by_key(|s| s.to_lowercase());
-        files.sort_by_key(|s| s.to_lowercase());
+        dirs.sort_by_cached_key(|s| s.to_lowercase());
+        files.sort_by_cached_key(|s| s.to_lowercase());
         dirs.extend(files);
         let truncated = total > 24;
         dirs.truncate(24);

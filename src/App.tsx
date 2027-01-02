@@ -13,14 +13,10 @@ import {
   Search,
   Settings,
   Terminal,
-  Timer,
-  X,
 } from "lucide-react";
 import flinxIcon from "./assets/flinx-icon.png";
 import LauncherView from "./components/LauncherView";
-import type { QuickSource } from "./components/QuickActions";
 import type {
-  ActiveTimerState,
   AppStatus,
   FlinxMode,
   UpdateCheckResult,
@@ -35,7 +31,6 @@ const MODES: { id: FlinxMode; label: string; shortcut: string; icon: typeof Term
 const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
 const panel = isTauri() ? getCurrentWindow() : null;
-const QuickActions = lazy(() => import("./components/QuickActions"));
 const ClipboardView = lazy(() => import("./components/ClipboardView"));
 const SettingsView = lazy(() => import("./components/SettingsView"));
 const RESIZE_AREAS = {
@@ -49,42 +44,31 @@ const RESIZE_AREAS = {
   SouthWest: "left-0 bottom-0 size-3 cursor-nesw-resize",
 };
 
-function formatCountdown(endsAtMs: number, nowMs: number): string {
-  const remSec = Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000));
-  const m = Math.floor(remSec / 60);
-  const s = remSec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+function applyPanelOpacity(pct: number) {
+  const clamped = Math.max(70, Math.min(100, pct));
+  const base = clamped / 100;
+  const deep = Math.min(0.99, base + 0.03);
+  document.documentElement.style.setProperty("--flinx-opacity", base.toFixed(2));
+  document.documentElement.style.setProperty("--flinx-opacity-deep", deep.toFixed(2));
 }
 
 export default function App() {
-  const [quick, setQuick] = useState<QuickSource | null>(null);
-  const quickId = useRef(0);
-  useEffect(() => {
-    if (!isTauri()) return;
-    const sub = listen<[QuickSource["kind"], string]>("flinx://quick-action", ({ payload: [kind, text] }) => {
-      quickId.current++;
-      setQuick({ kind, text, global: true });
-    });
-    const clear = () => setQuick(null);
-    window.addEventListener("blur", clear);
-    return () => {
-      sub.then(unlisten => unlisten());
-      window.removeEventListener("blur", clear);
-    };
-  }, []);
   const [mode, setMode] = useState<FlinxMode>("launcher");
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const [previewOpacity, setPreviewOpacity] = useState<number>();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [activeTimer, setActiveTimer] = useState<ActiveTimerState | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateCheckSeq, setUpdateCheckSeq] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const queryRef = useRef(query);
+  const modeRef = useRef(mode);
+  const savedOpacityRef = useRef(95);
+  queryRef.current = query;
+  modeRef.current = mode;
+  savedOpacityRef.current = status?.panel_opacity ?? 95;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -96,7 +80,6 @@ export default function App() {
     invoke<AppStatus>("get_app_status")
       .then((st) => {
         setStatus(st);
-        setActiveTimer(st.active_timer ?? null);
       })
       .catch(() => {});
   }, []);
@@ -116,15 +99,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!activeTimer) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [activeTimer]);
-
-  useEffect(() => {
     refreshStatus();
 
-    const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    const inTauri = isTauri();
     if (inTauri) {
       invoke<UpdateCheckResult | null>("get_cached_update")
         .then((cached) => {
@@ -132,64 +109,34 @@ export default function App() {
         })
         .catch(() => {});
     }
-    const unlistenNotice = inTauri
-      ? listen<string>("flinx://notice", ({ payload }) => notify(payload))
-      : Promise.resolve(() => {});
-    const unlistenUpdateAvailable = inTauri
-      ? listen<UpdateCheckResult>("flinx://update-available", ({ payload }) => {
-          if (payload?.has_update) {
-            setAvailableUpdate(payload);
-            notify(`发现新版本 Flinx v${payload.latest_version}，前往设置更新`);
-          }
-        })
-      : Promise.resolve(() => {});
-    const unlistenTriggerUpdate = inTauri
-      ? listen("flinx://trigger-update-check", () => {
-          setMode("settings");
-          setUpdateCheckSeq((n) => n + 1);
-        })
-      : Promise.resolve(() => {});
-    const unlistenMode = inTauri
-      ? listen<string>("flinx://switch-mode", (event) => {
-          setQuick(null);
-          const next = event.payload as FlinxMode;
-          if (
-            next === "launcher" ||
-            next === "clipboard" ||
-            next === "settings"
-          ) {
-            setMode(next);
-          }
-          setTimeout(() => inputRef.current?.focus(), 20);
-        })
-      : Promise.resolve(() => {});
-
-    const unlistenPrefill = inTauri
-      ? listen<string>("flinx://prefill-query", (event) => {
-          setMode("launcher");
-          setQuery(event.payload ?? "");
-          setTimeout(() => inputRef.current?.focus(), 25);
-        })
-      : Promise.resolve(() => {});
-
-    const unlistenClip = inTauri
-      ? listen("flinx://clipboard-updated", () => {
-          refreshStatus();
-        })
-      : Promise.resolve(() => {});
-
-    const unlistenStack = inTauri
-      ? listen("flinx://paste-stack-updated", () => {
-          refreshStatus();
-        })
-      : Promise.resolve(() => {});
-
-    const unlistenTimer = inTauri
-      ? listen<ActiveTimerState | null>("flinx://timer-updated", (event) => {
-          setActiveTimer(event.payload ?? null);
-          setNowMs(Date.now());
-        })
-      : Promise.resolve(() => {});
+    const unlisteners = inTauri
+      ? [
+          listen<string>("flinx://notice", ({ payload }) => notify(payload)),
+          listen<UpdateCheckResult>("flinx://update-available", ({ payload }) => {
+            if (payload?.has_update) {
+              setAvailableUpdate(payload);
+              notify(`发现新版本 Flinx v${payload.latest_version}，前往设置更新`);
+            }
+          }),
+          listen("flinx://trigger-update-check", () => {
+            setMode("settings");
+            setUpdateCheckSeq((n) => n + 1);
+          }),
+          listen<string>("flinx://switch-mode", ({ payload }) => {
+            if (payload === "launcher" || payload === "clipboard" || payload === "settings") {
+              setMode(payload);
+            }
+            setTimeout(() => inputRef.current?.focus(), 20);
+          }),
+          listen<string>("flinx://prefill-query", ({ payload }) => {
+            setMode("launcher");
+            setQuery(payload ?? "");
+            setTimeout(() => inputRef.current?.focus(), 25);
+          }),
+          listen("flinx://clipboard-updated", refreshStatus),
+          listen("flinx://paste-stack-updated", refreshStatus),
+        ]
+      : [];
 
     const handleContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -207,13 +154,13 @@ export default function App() {
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        if (query.trim() && (mode === "launcher" || mode === "clipboard")) {
+        if (queryRef.current.trim() && (modeRef.current === "launcher" || modeRef.current === "clipboard")) {
           setQuery("");
         } else {
           invoke("hide_window").catch(() => {});
         }
       } else if (e.key === "Tab") {
-        if (mode === "settings" || (e.target !== inputRef.current &&
+        if (modeRef.current === "settings" || (e.target !== inputRef.current &&
           e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) return;
         e.preventDefault();
         setMode((prev) => {
@@ -234,16 +181,9 @@ export default function App() {
     return () => {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("keydown", handleKeyDown);
-      unlistenNotice.then((fn) => fn());
-      unlistenUpdateAvailable.then((fn) => fn());
-      unlistenTriggerUpdate.then((fn) => fn());
-      unlistenMode.then((fn) => fn());
-      unlistenPrefill.then((fn) => fn());
-      unlistenClip.then((fn) => fn());
-      unlistenStack.then((fn) => fn());
-      unlistenTimer.then((fn) => fn());
+      unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [refreshStatus, query, mode]);
+  }, [refreshStatus, notify]);
 
   const resolvedLight =
     status?.theme === "light" ||
@@ -256,12 +196,21 @@ export default function App() {
   }, [resolvedLight]);
 
   useEffect(() => {
-    const pct = Math.max(70, Math.min(100, previewOpacity ?? status?.panel_opacity ?? 95));
-    const base = pct / 100;
-    const deep = Math.min(0.99, base + 0.03);
-    document.documentElement.style.setProperty("--flinx-opacity", base.toFixed(2));
-    document.documentElement.style.setProperty("--flinx-opacity-deep", deep.toFixed(2));
-  }, [previewOpacity, status?.panel_opacity]);
+    applyPanelOpacity(status?.panel_opacity ?? 95);
+  }, [status?.panel_opacity]);
+
+  const handlePreviewOpacity = useCallback((value?: number) => {
+    applyPanelOpacity(value ?? savedOpacityRef.current);
+  }, []);
+
+  const handleUpdateResult = useCallback((res: UpdateCheckResult | null) => {
+    setAvailableUpdate(res?.has_update ? res : null);
+  }, []);
+
+  const handleSetQuery = useCallback((next: string) => {
+    setQuery(next);
+    setTimeout(() => inputRef.current?.focus(), 10);
+  }, []);
 
   const modesWithShortcuts = MODES.map((m) => {
     if (m.id === "launcher") return { ...m, shortcut: status?.shortcuts?.launcher ?? m.shortcut };
@@ -415,24 +364,6 @@ export default function App() {
             </div>
 
             <div className="flex min-w-0 items-center justify-end gap-2 whitespace-nowrap">
-              {activeTimer && (
-                <div className="flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-200 tabular-nums">
-                  <Timer className="h-3 w-3 text-emerald-300" />
-                  <span className="max-w-[90px] truncate">{activeTimer.label}</span>
-                  <span className="font-mono">{formatCountdown(activeTimer.ends_at_ms, nowMs)}</span>
-                  <button
-                    onClick={() => {
-                      invoke("cancel_countdown_timer").catch(() => {});
-                      notify("已取消倒计时");
-                    }}
-                    title="取消倒计时"
-                    className="ml-0.5 text-emerald-300/70 hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-
               {availableUpdate?.has_update && mode !== "settings" && (
                 <button
                   onClick={() => setMode("settings")}
@@ -475,7 +406,7 @@ export default function App() {
                     transition={{ duration: 0.16 }}
                     className="flex min-w-0 items-center gap-2 overflow-hidden text-xs text-zinc-400 tabular-nums"
                   >
-                    {status?.portable_mode && !activeTimer && (
+                    {status?.portable_mode && (
                       <span className="rounded-full bg-emerald-500/15 px-2 py-0.2 text-xs font-medium text-emerald-300">
                         Portable
                       </span>
@@ -488,7 +419,7 @@ export default function App() {
                         ? `${(status?.indexed_files ?? 0).toLocaleString()}…`
                         : (status?.indexed_files ?? 0).toLocaleString()}
                     </span>
-                    {status?.memory_mb && !activeTimer && !status.paste_stack_count ? (
+                    {status?.memory_mb && !status.paste_stack_count ? (
                       <>
                         <span className="opacity-35">·</span>
                         <span>{status.memory_mb} MB</span>
@@ -506,12 +437,12 @@ export default function App() {
               <Suspense fallback={null}>
                 <SettingsView
                   active={mode === "settings"}
-                  onPreviewOpacity={setPreviewOpacity}
+                  onPreviewOpacity={handlePreviewOpacity}
                   status={status}
                   onNotify={notify}
                   onRefreshStatus={refreshStatus}
                   availableUpdate={availableUpdate}
-                  onUpdateResult={(res) => setAvailableUpdate(res?.has_update ? res : null)}
+                  onUpdateResult={handleUpdateResult}
                   updateCheckTrigger={updateCheckSeq}
                 />
               </Suspense>
@@ -528,21 +459,14 @@ export default function App() {
               >
                 {mode === "launcher" && (
                   <LauncherView
-                    onTool={(tool, text = "") => setQuick({ kind: "text", tool, text, global: false })}
-                    onFileAction={(filePath, kind) => setQuick({ kind, filePath, text: "", global: false })}
                     query={query}
-                    onSetQuery={(next) => {
-                      setQuery(next);
-                      setTimeout(() => inputRef.current?.focus(), 10);
-                    }}
+                    onSetQuery={handleSetQuery}
                     onNotify={notify}
                   />
                 )}
                 {mode === "clipboard" && (
                   <Suspense fallback={null}>
                     <ClipboardView
-                      onTools={text => setQuick({ kind: "text", text, global: false })}
-                      onRecognize={(imageId, kind) => setQuick({ kind, imageId, text: "", global: false })}
                       query={query}
                       initialPrivacyMask={status?.privacy_mask ?? false}
                       onNotify={notify}
@@ -555,16 +479,12 @@ export default function App() {
             </AnimatePresence>
           </div>
 
-          {quick && <Suspense fallback={null}><QuickActions key={quickId.current} source={quick} notify={notify} close={() => {
-            setQuick(null);
-            if (quick.global) invoke("hide_window").catch(() => {});
-          }} /></Suspense>}
           {/* Single Unified Footer HUD */}
           {mode === "clipboard" && (
             <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-500">
               <div className="flex items-center gap-2.5 tabular-nums">
                 <span className="font-medium text-zinc-400">
-                  Flinx v{status?.version ?? "0.4.2"}
+                  Flinx v{status?.version ?? "0.5.0"}
                 </span>
                 <span className="opacity-35">·</span>
                 <span>

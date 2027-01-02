@@ -55,7 +55,7 @@ export function SnippetFormDrawer({
           category: category.trim() || "dev",
         },
       });
-      onNotify(editingItem ? "快捷片段已更新（全局展开已同步）" : "快捷片段已保存");
+      onNotify(editingItem ? "快捷片段已更新" : "快捷片段已保存");
       onClose();
       onSaved();
     } catch (e) {
@@ -67,7 +67,7 @@ export function SnippetFormDrawer({
     <div className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-3 space-y-2">
       <div className="flex items-center justify-between text-xs font-medium text-amber-200">
         <span>
-          {editingItem ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;time&#125;&#125; · &#123;&#123;clipboard&#125;&#125; · &#123;&#123;cursor&#125;&#125;）
+          {editingItem ? "编辑快捷片段" : "新建快捷片段"}（支持 &#123;&#123;date&#125;&#125; · &#123;&#123;time&#125;&#125; · &#123;&#123;uuid&#125;&#125; · &#123;&#123;clipboard&#125;&#125;）
         </span>
         <button
           onClick={onClose}
@@ -100,7 +100,7 @@ export function SnippetFormDrawer({
         value={body}
         onChange={(e) => setBody(e.target.value)}
         rows={2}
-        placeholder="输入片段正文（可插入 {{cursor}} 自动定位光标）..."
+        placeholder="输入片段正文（支持 {{date}} / {{uuid}} / {{clipboard}} 变量）..."
         className="w-full rounded-lg border border-white/10 bg-black/50 p-2 font-mono text-xs text-zinc-100 focus:border-amber-500/50 focus:outline-none"
       />
       <div className="flex justify-end">
@@ -135,7 +135,6 @@ export function ScriptFormDrawer({
   const [title, setTitle] = useState("");
   const [keyword, setKeyword] = useState("");
   const [shell, setShell] = useState(isMac ? "sh" : "powershell");
-  const [mode, setMode] = useState<"text" | "script_filter">("text");
   const [workingDir, setWorkingDir] = useState("");
   const [body, setBody] = useState("");
 
@@ -145,14 +144,12 @@ export function ScriptFormDrawer({
       setTitle(editingItem.title);
       setKeyword(editingItem.keyword ?? "");
       setShell(editingItem.shell);
-      setMode(editingItem.mode === "script_filter" ? "script_filter" : "text");
       setWorkingDir(editingItem.working_dir ?? "");
       setBody(editingItem.script);
     } else {
       setTitle("");
       setKeyword("");
       setShell(isMac ? "sh" : "powershell");
-      setMode("text");
       setWorkingDir("");
       setBody("");
     }
@@ -174,7 +171,7 @@ export function ScriptFormDrawer({
           shell,
           script: body,
           working_dir: workingDir.trim() || null,
-          mode,
+          mode: "text",
         },
       });
       onNotify(editingItem ? "脚本已更新" : "脚本命令已保存");
@@ -211,7 +208,6 @@ export function ScriptFormDrawer({
                 setTitle(pr.title);
                 setKeyword(pr.keyword);
                 setShell(pr.shell);
-                setMode(pr.mode === "script_filter" ? "script_filter" : "text");
                 setBody(pr.script);
               }}
               className="rounded-md border border-emerald-500/25 bg-black/35 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
@@ -261,38 +257,6 @@ export function ScriptFormDrawer({
           placeholder="工作目录（可选）"
           className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
         />
-      </div>
-      <div className="flex items-center justify-between gap-2 text-xs text-zinc-300">
-        <div className="flex items-center gap-2">
-          <span className="text-zinc-400">输出模式：</span>
-          <button
-            type="button"
-            onClick={() => setMode("text")}
-            className={`rounded-md px-2 py-0.5 ${
-              mode === "text"
-                ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40"
-                : "bg-white/5 text-zinc-400 hover:bg-white/10"
-            }`}
-          >
-            纯文本输出
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("script_filter")}
-            className={`rounded-md px-2 py-0.5 ${
-              mode === "script_filter"
-                ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40"
-                : "bg-white/5 text-zinc-400 hover:bg-white/10"
-            }`}
-          >
-            Script Filter 插件 (JSON 列表)
-          </button>
-        </div>
-        {mode === "script_filter" && (
-          <span className="truncate font-mono text-[11px] text-zinc-400">
-            stdout 输出 {`{"items":[{"title","subtitle","arg","action"}]}`}
-          </span>
-        )}
       </div>
       <textarea
         value={body}

@@ -331,18 +331,24 @@ fn match_github_asset(assets: &[GitHubReleaseAsset], platform_key: &str) -> Opti
     })
 }
 
-fn build_http_client(connect_secs: u64, timeout_secs: u64) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(format!("Flinx/{}", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(connect_secs))
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+static SHARED_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(format!("Flinx/{}", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(8))
+                .build()
+                .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 async fn fetch_remote_mirrors(client: &reqwest::Client) -> Vec<String> {
     for &url in REMOTE_MIRROR_CONFIG_URLS {
-        if let Ok(resp) = client.get(url).send().await {
+        if let Ok(resp) = client.get(url).timeout(Duration::from_secs(8)).send().await {
             if resp.status().is_success() {
                 if let Ok(body) = resp.text().await {
                     let parsed = parse_remote_mirror_list(&body);
@@ -356,6 +362,51 @@ async fn fetch_remote_mirrors(client: &reqwest::Client) -> Vec<String> {
     Vec::new()
 }
 
+async fn try_with_mirror_fallback<T, F, Fut>(
+    client: &reqwest::Client,
+    mirror_prefix: &str,
+    mut attempt: F,
+) -> Result<T, Option<String>>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let preferred = load_working_mirror();
+    let initial_candidates = build_candidate_prefixes(preferred.as_deref(), mirror_prefix, &[]);
+    let mut last_err: Option<String> = None;
+
+    for prefix in &initial_candidates {
+        match attempt(prefix.clone()).await {
+            Ok(val) => {
+                remember_working_mirror(prefix);
+                return Ok(val);
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    // All built-in candidates failed: fetch remote mirror config from jsDelivr and retry new mirrors
+    let remote_mirrors = fetch_remote_mirrors(client).await;
+    for prefix in &remote_mirrors {
+        if initial_candidates.contains(prefix) {
+            continue;
+        }
+        match attempt(prefix.clone()).await {
+            Ok(val) => {
+                remember_working_mirror(prefix);
+                return Ok(val);
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
 async fn try_fetch_manifest(
     client: &reqwest::Client,
     prefix: &str,
@@ -363,6 +414,7 @@ async fn try_fetch_manifest(
     let manifest_url = apply_mirror(LATEST_MANIFEST_URL, prefix);
     let resp = client
         .get(&manifest_url)
+        .timeout(Duration::from_secs(8))
         .send()
         .await
         .map_err(|e| format!("连接失败: {e}"))?;
@@ -408,53 +460,28 @@ pub async fn check_for_updates(
 ) -> Result<UpdateCheckResult, String> {
     let current_version = normalize_version(env!("CARGO_PKG_VERSION"));
     let platform_key = current_platform_key(portable_mode).to_string();
-    let client = build_http_client(5, 8)?;
+    let client = shared_http_client()?;
 
-    let preferred = load_working_mirror();
-    let initial_candidates = build_candidate_prefixes(preferred.as_deref(), mirror_prefix, &[]);
-    let mut last_err: Option<String> = None;
-
-    for prefix in &initial_candidates {
-        match try_fetch_manifest(&client, prefix).await {
-            Ok(manifest) => {
-                remember_working_mirror(prefix);
-                return Ok(manifest_to_check_result(
-                    manifest,
-                    current_version,
-                    platform_key,
-                ));
-            }
-            Err(e) => {
-                last_err = Some(e);
-            }
+    let last_err = match try_with_mirror_fallback(client, mirror_prefix, |prefix| async move {
+        try_fetch_manifest(client, &prefix).await
+    })
+    .await
+    {
+        Ok(manifest) => {
+            return Ok(manifest_to_check_result(
+                manifest,
+                current_version,
+                platform_key,
+            ));
         }
-    }
-
-    // All built-in candidates failed: fetch remote mirror config from jsDelivr and retry new mirrors
-    let remote_mirrors = fetch_remote_mirrors(&client).await;
-    for prefix in &remote_mirrors {
-        if initial_candidates.contains(prefix) {
-            continue;
-        }
-        match try_fetch_manifest(&client, prefix).await {
-            Ok(manifest) => {
-                remember_working_mirror(prefix);
-                return Ok(manifest_to_check_result(
-                    manifest,
-                    current_version,
-                    platform_key,
-                ));
-            }
-            Err(e) => {
-                last_err = Some(e);
-            }
-        }
-    }
+        Err(e) => e,
+    };
 
     // Fallback to GitHub Releases API (supports releases published before latest.json existed)
     let api_resp = client
         .get(GITHUB_LATEST_API_URL)
         .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(8))
         .send()
         .await
         .map_err(|e| {
@@ -545,6 +572,7 @@ async fn try_download_with_prefix(
 
     let mut resp = client
         .get(&download_url)
+        .timeout(Duration::from_secs(600))
         .send()
         .await
         .map_err(|e| format!("连接下载源失败: {e}"))?;
@@ -634,50 +662,25 @@ pub async fn download_and_install_update(
     let target_path = update_dir.join(&safe_name);
     let part_path = update_dir.join(format!("{safe_name}.part"));
 
-    let client = build_http_client(8, 600)?;
-    let probe_client = build_http_client(5, 8)?;
-    let preferred = load_working_mirror();
-    let initial_candidates = build_candidate_prefixes(preferred.as_deref(), mirror_prefix, &[]);
+    let client = shared_http_client()?;
+    let part_ref = &part_path;
+    let safe_ref = &safe_name;
 
-    let mut last_err = String::new();
-    let mut downloaded_ok = false;
-
-    for prefix in &initial_candidates {
-        match try_download_with_prefix(app, &client, asset, &safe_name, &part_path, prefix).await {
-            Ok(()) => {
-                remember_working_mirror(prefix);
-                downloaded_ok = true;
-                break;
-            }
+    if let Err(last_err) = try_with_mirror_fallback(client, mirror_prefix, |prefix| async move {
+        match try_download_with_prefix(app, client, asset, safe_ref, part_ref, &prefix).await {
+            Ok(()) => Ok(()),
             Err(e) => {
-                let _ = std::fs::remove_file(&part_path);
-                last_err = e;
+                let _ = std::fs::remove_file(part_ref);
+                Err(e)
             }
         }
-    }
-
-    if !downloaded_ok {
-        let remote_mirrors = fetch_remote_mirrors(&probe_client).await;
-        for prefix in &remote_mirrors {
-            if initial_candidates.contains(prefix) {
-                continue;
-            }
-            match try_download_with_prefix(app, &client, asset, &safe_name, &part_path, prefix).await {
-                Ok(()) => {
-                    remember_working_mirror(prefix);
-                    downloaded_ok = true;
-                    break;
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&part_path);
-                    last_err = e;
-                }
-            }
-        }
-    }
-
-    if !downloaded_ok {
-        return Err(format!("所有更新线路下载均失败: {last_err}"));
+    })
+    .await
+    {
+        return Err(format!(
+            "所有更新线路下载均失败: {}",
+            last_err.unwrap_or_default()
+        ));
     }
 
     if target_path.exists() {

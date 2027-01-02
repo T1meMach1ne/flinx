@@ -1,9 +1,8 @@
 import { isMac, primary } from "../platform";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Activity,
   AppWindow,
   ArrowUp,
   Bookmark,
@@ -20,24 +19,19 @@ import {
   Globe,
   KeyRound,
   MoreHorizontal,
-  Network,
   Plus,
   Power,
   RefreshCw,
   Send,
-  Skull,
   Sparkles,
   Terminal,
-  Timer,
   Wifi,
 } from "lucide-react";
 import type {
   FilePreview,
   LauncherSearchResult,
-  PortInfo,
   QuickUtilityResult,
   ScriptCommand,
-  ScriptFilterResult,
   ScriptPreset,
   ScriptRunResult,
   Snippet,
@@ -46,33 +40,325 @@ import type {
 import { ActionMenu } from "./launcher/ActionMenu";
 import { buildItemActions } from "./launcher/buildItemActions";
 import { buildLauncherItems } from "./launcher/buildItems";
-import { CommandCheatsheet } from "./launcher/CommandCheatsheet";
-import { isCheatsheetQuery } from "./launcher/cheatsheetData";
 import { resolveLauncherKeyIntent } from "./launcher/keyboardRouter";
 import { ScriptFormDrawer, SnippetFormDrawer } from "./launcher/InlineEditorDrawers";
-import { ScriptFilterPanel } from "./launcher/ScriptFilterPanel";
 import {
   HighlightedText,
   appMonogram,
   fileExtBadge,
-  formatMemoryMb,
   monogramHue,
   parentDirectoryQuery,
   parsePathBreadcrumbs,
 } from "./launcher/helpers";
 import { PreviewPane } from "./launcher/PreviewPane";
 import {
+  type BuiltinCmd,
   type LauncherViewProps,
   type UnifiedItem,
 } from "./launcher/types";
 
-const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const BUILTIN_ICON_MAP: Record<BuiltinCmd["icon"], { Icon: typeof Code2; color: string }> = {
+  open_link: { Icon: Globe, color: "text-sky-300" },
+  uuid: { Icon: KeyRound, color: "text-amber-300" },
+  ts: { Icon: Clock, color: "text-sky-300" },
+  pwd: { Icon: Sparkles, color: "text-emerald-300" },
+  ip: { Icon: Wifi, color: "text-violet-300" },
+  new_snippet: { Icon: Plus, color: "text-amber-300" },
+  new_script: { Icon: Terminal, color: "text-emerald-300" },
+  refresh: { Icon: RefreshCw, color: "text-zinc-300" },
+};
 
-export default function LauncherView({ query, onSetQuery, onNotify, onFileAction, onTool }: LauncherViewProps) {
+const SIMPLE_KIND_STYLE: Record<
+  "syscmd" | "ide" | "bookmark" | "project",
+  { Icon: typeof Code2; shell: string; badge: string }
+> = {
+  syscmd: { Icon: Power, shell: "border-rose-500/25 bg-rose-500/12 text-rose-300", badge: "bg-rose-500/15 text-rose-300" },
+  ide: { Icon: Code2, shell: "border-indigo-500/30 bg-indigo-500/15 text-indigo-300", badge: "bg-indigo-500/15 text-indigo-300" },
+  bookmark: { Icon: Bookmark, shell: "border-cyan-500/30 bg-cyan-500/15 text-cyan-300", badge: "bg-cyan-500/15 text-cyan-300" },
+  project: { Icon: FolderGit2, shell: "border-sky-500/25 bg-sky-500/12 text-sky-300", badge: "bg-sky-500/12 text-sky-300" },
+};
+
+const iconBox = (cls: string, child: ReactNode) => (
+  <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${cls}`}>{child}</div>
+);
+
+const rowLayout = (
+  icon: ReactNode,
+  title: ReactNode,
+  badges?: ReactNode,
+  subtitle?: ReactNode,
+  subtitleClass = "text-zinc-500",
+  titleGap = "gap-2"
+) => (
+  <>
+    {icon}
+    <div className="min-w-0 flex-1">
+      <div className={`flex items-center ${titleGap}`}>
+        <span className="truncate text-sm font-medium text-zinc-100">{title}</span>
+        {badges}
+      </div>
+      {subtitle && <div className={`truncate text-xs ${subtitleClass}`}>{subtitle}</div>}
+    </div>
+  </>
+);
+
+function renderStandardItemContent(item: Exclude<UnifiedItem, { kind: "utility" }>) {
+  switch (item.kind) {
+    case "syscmd":
+    case "ide":
+    case "bookmark":
+    case "project": {
+      const { Icon, shell, badge } = SIMPLE_KIND_STYLE[item.kind];
+      const text = item.kind === "syscmd" || item.kind === "bookmark" ? item.data.title : item.data.name;
+      const tag =
+        item.kind === "syscmd" ? "系统指令" : item.kind === "ide" ? item.data.ide_label : item.kind === "bookmark" ? item.data.browser : "Git";
+      const sub =
+        item.kind === "syscmd" ? item.data.subtitle : item.kind === "bookmark" ? item.data.url : item.data.path;
+      return rowLayout(
+        iconBox(shell, <Icon className="h-3.5 w-3.5" />),
+        <HighlightedText text={text} indices={item.data.matched_indices} />,
+        <span className={`shrink-0 rounded px-1.5 py-0.2 text-xs ${badge}`}>{tag}</span>,
+        sub
+      );
+    }
+    case "window":
+      return rowLayout(
+        iconBox("border-violet-500/30 bg-violet-500/15 text-violet-300", <AppWindow className="h-3.5 w-3.5" />),
+        <HighlightedText text={item.data.title} indices={item.data.matched_indices} />,
+        <>
+          {item.data.is_topmost && <span className="rounded bg-amber-500/20 px-1 py-0.2 text-xs text-amber-300">置顶</span>}
+          <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.2 text-xs text-violet-300">窗口</span>
+        </>,
+        `${item.data.process_name} · PID ${item.data.pid}${item.data.is_minimized ? " · 已最小化" : ""}`,
+        "text-zinc-500",
+        "gap-1.5"
+      );
+    case "app":
+      return rowLayout(
+        item.data.icon_data_url ? (
+          <img src={item.data.icon_data_url} alt="" className="h-7 w-7 shrink-0 rounded-md object-contain" />
+        ) : (
+          iconBox(`bg-gradient-to-br text-xs font-bold tracking-tight ${monogramHue(item.data.name)}`, appMonogram(item.data.name))
+        ),
+        <HighlightedText text={item.data.name} indices={item.data.matched_indices} />,
+        <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">{item.data.category === "system" ? "系统" : "应用"}</span>,
+        item.data.path
+      );
+    case "file": {
+      const badge = item.data.is_dir ? null : fileExtBadge(item.data.name);
+      const icon = item.data.is_dir
+        ? iconBox("border-amber-500/25 bg-amber-500/12 text-amber-300", <Folder className="h-3.5 w-3.5" />)
+        : badge
+        ? iconBox(`font-mono text-xs font-bold ${badge.color}`, badge.label.slice(0, 3))
+        : iconBox("border-white/10 bg-white/[0.05] text-zinc-300", <File className="h-3.5 w-3.5" />);
+      return rowLayout(
+        icon,
+        <HighlightedText text={item.data.name} indices={item.data.matched_indices} />,
+        <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">{item.data.is_dir ? "文件夹" : "文件"}</span>,
+        item.data.path
+      );
+    }
+    case "snippet":
+      return rowLayout(
+        iconBox("border-amber-500/25 bg-amber-500/12 text-amber-300", <FileCode2 className="h-3.5 w-3.5" />),
+        <HighlightedText text={item.data.title} indices={item.data.matched_indices} />,
+        item.data.keyword && <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-xs text-amber-300">{item.data.keyword}</span>,
+        item.data.body.replace(/\s+/g, " "),
+        "text-zinc-500",
+        "gap-1.5"
+      );
+    case "script":
+      return rowLayout(
+        iconBox("border-emerald-500/30 bg-emerald-500/15 text-emerald-300", <Terminal className="h-3.5 w-3.5" />),
+        <HighlightedText text={item.data.title} indices={item.data.matched_indices} />,
+        <>
+          {item.data.keyword && (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-xs text-emerald-300">
+              {item.data.keyword}{item.data.args ? ` ${item.data.args}` : ""}
+            </span>
+          )}
+          <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs uppercase text-zinc-400">{item.data.shell}</span>
+        </>,
+        item.data.rendered_preview ?? item.data.script,
+        "font-mono text-zinc-500",
+        "gap-1.5"
+      );
+    case "builtin": {
+      const { Icon, color } = BUILTIN_ICON_MAP[item.data.icon];
+      return rowLayout(
+        iconBox("border-white/10 bg-white/[0.05] text-zinc-300", <Icon className={`h-3.5 w-3.5 ${color}`} />),
+        item.data.title,
+        <span className="truncate text-xs text-zinc-500">{item.data.subtitle}</span>
+      );
+    }
+    case "grep":
+      return rowLayout(
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12">
+          <FileCode2 className="h-4 w-4 text-amber-300" />
+        </div>,
+        item.data.file_name,
+        <>
+          <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[11px] text-amber-300 tabular-nums">:{item.data.line_number}</span>
+          <span className="truncate font-mono text-[11px] text-zinc-500">{item.data.rel_path}</span>
+        </>,
+        item.data.line_text,
+        "font-mono text-zinc-300",
+        "gap-1.5"
+      );
+    case "web":
+      return (
+        <>
+          {iconBox("border-white/10 bg-white/[0.05] text-zinc-300", <Globe className="h-3.5 w-3.5 text-sky-300" />)}
+          <div className="min-w-0 flex-1">
+            <span className="text-sm text-zinc-200">
+              在 {item.engineName} 搜索 <span className="font-medium text-amber-300">“{item.query}”</span>
+            </span>
+          </div>
+        </>
+      );
+  }
+}
+
+interface LauncherItemRowProps {
+  item: UnifiedItem;
+  idx: number;
+  isSelected: boolean;
+  showHeader: boolean;
+  setItemRef: (idx: number, el: HTMLDivElement | null) => void;
+  onHover: (idx: number) => void;
+  onExecute: (item: UnifiedItem, secondary: boolean) => void;
+  onContextMenu: (idx: number, item: UnifiedItem, x: number, y: number) => void;
+}
+
+const LauncherItemRow = memo(function LauncherItemRow({
+  item,
+  idx,
+  isSelected,
+  showHeader,
+  setItemRef,
+  onHover,
+  onExecute,
+  onContextMenu,
+}: LauncherItemRowProps) {
+  const bindRef = (el: HTMLDivElement | null) => setItemRef(idx, el);
+  const handleHover = () => onHover(idx);
+  const handleContext = (e: React.MouseEvent) => {
+    e.preventDefault();
+    onContextMenu(idx, item, e.clientX, e.clientY);
+  };
+
+  if (item.kind === "utility") {
+    const colorMatch = item.data.label.match(/#[0-9A-Fa-f]{6}/);
+    const isMultiline = item.data.value.includes("\n");
+    return (
+      <div>
+        {showHeader && <div className="flinx-section-label px-2 pb-1 pt-1.5 text-zinc-500">{item.section}</div>}
+        <div
+          ref={bindRef}
+          onMouseEnter={handleHover}
+          onClick={() => onExecute(item, false)}
+          onContextMenu={handleContext}
+          className={`flinx-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
+            isSelected
+              ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/8 to-transparent shadow-[0_8px_32px_-12px_rgba(245,158,11,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]"
+              : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
+          }`}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-3.5">
+            {colorMatch ? (
+              <div
+                className="h-11 w-11 shrink-0 rounded-xl border border-white/25 shadow-lg"
+                style={{ backgroundColor: colorMatch[0] }}
+              />
+            ) : (
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]">
+                <Calculator className="h-5 w-5" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-amber-300/85">{item.data.label}</div>
+              {isMultiline ? (
+                <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-xs text-zinc-200 select-text">
+                  {item.data.value}
+                </pre>
+              ) : (
+                <div className="flinx-hero-value mt-0.5 truncate font-mono text-[22px] font-semibold text-zinc-50">
+                  {item.data.value}
+                </div>
+              )}
+              {item.data.subtitle && <div className="mt-0.5 truncate text-xs text-zinc-400">{item.data.subtitle}</div>}
+            </div>
+          </div>
+          <kbd className="flinx-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-xs font-medium text-amber-200">
+            <CornerDownLeft className="h-3.5 w-3.5" /> 复制
+          </kbd>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {showHeader && (
+        <div className="flinx-section-label px-2.5 pb-1 pt-3 first:pt-1 text-zinc-500">
+          {item.section}
+        </div>
+      )}
+      <div
+        ref={bindRef}
+        onMouseEnter={handleHover}
+        onClick={() => onExecute(item, false)}
+        onContextMenu={handleContext}
+        className="flinx-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
+      >
+        {isSelected && (
+          <motion.div
+            layoutId="launcher-active-row"
+            transition={{ type: "spring", bounce: 0, duration: 0.2 }}
+            className="pointer-events-none absolute inset-0 rounded-[13px] bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+          >
+            <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500 shadow-[0_0_8px_rgba(245,158,11,0.7)]" />
+          </motion.div>
+        )}
+
+        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-3">
+          {renderStandardItemContent(item)}
+        </div>
+
+        <div className="relative z-10 flex shrink-0 items-center gap-1.5">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onContextMenu(idx, item, e.clientX, e.clientY);
+            }}
+            title={`更多操作 (右键 / ${primary}+K)`}
+            className={`rounded-md p-1 text-zinc-400 transition hover:bg-white/12 hover:text-zinc-100 ${
+              isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+            }`}
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </button>
+
+          {idx < 9 && (
+            <span
+              className={`flinx-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
+                isSelected
+                  ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/25"
+                  : "bg-white/5 text-zinc-500"
+              }`}
+            >
+              {isMac ? "⌥" : "Alt"}+{idx + 1}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export default function LauncherView({ query, onSetQuery, onNotify }: LauncherViewProps) {
   const [data, setData] = useState<LauncherSearchResult | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [showAllPorts, setShowAllPorts] = useState(false);
-  const [manualPorts, setManualPorts] = useState<PortInfo[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewData, setPreviewData] = useState<FilePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -83,17 +369,9 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   const [showScriptForm, setShowScriptForm] = useState(false);
   const [editingScript, setEditingScript] = useState<ScriptCommand | null>(null);
   const [scriptPresets, setScriptPresets] = useState<ScriptPreset[]>([]);
-  const cheatsheetActive = useMemo(() => isCheatsheetQuery(query), [query]);
   const [scriptOutput, setScriptOutput] = useState<{
     title: string;
     result: ScriptRunResult;
-  } | null>(null);
-  const [scriptFilterOutput, setScriptFilterOutput] = useState<{
-    title: string;
-    result: ScriptFilterResult;
-    liveQuery: boolean;
-    initialFilter: string;
-    onRequery?: (nextQuery: string) => Promise<ScriptFilterResult>;
   } | null>(null);
   const [runningScript, setRunningScript] = useState(false);
   const [lastGenerated, setLastGenerated] = useState<QuickUtilityResult | null>(null);
@@ -106,18 +384,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   } | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const querySeqRef = useRef(0);
-  const [pendingKill, setPendingKill] = useState<{ name: string; pid: number; port?: number } | null>(null);
-  const killDialog = useRef<HTMLDialogElement>(null);
-  const killing = useRef(false);
-  useEffect(() => {
-    if (!pendingKill) return;
-    const dialog = killDialog.current!;
-    dialog.showModal();
-    dialog.querySelector("button")?.focus();
-    const clear = () => setPendingKill(null);
-    window.addEventListener("blur", clear);
-    return () => { window.removeEventListener("blur", clear); dialog.close(); };
-  }, [pendingKill]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -128,15 +394,10 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   }, []);
 
   const fetchLauncher = useCallback(async () => {
-    if (isCheatsheetQuery(query)) {
-      querySeqRef.current++;
-      return;
-    }
     const seq = ++querySeqRef.current;
     if (!isTauri()) {
       setData({
         utilities: [],
-        ports: [],
         apps: [],
         projects: [],
         ide_projects: [],
@@ -176,34 +437,20 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     return () => window.clearInterval(timer);
   }, [data?.indexing_files, fetchLauncher]);
 
-  const loadManualPorts = useCallback(async () => {
-    if (!isTauri()) return;
-    try {
-      const ports = await invoke<PortInfo[]>("list_ports", { filter: null });
-      setManualPorts(ports);
-      setShowAllPorts(true);
-      onNotify(`已加载 ${ports.length} 个本地监听端口`);
-    } catch (e) {
-      onNotify(String(e));
-    }
-  }, [onNotify]);
-
   const items: UnifiedItem[] = useMemo(
     () =>
       buildLauncherItems({
         data,
         query,
-        showAllPorts,
-        manualPorts,
         lastGenerated,
         isMac,
       }),
-    [data, query, showAllPorts, manualPorts, lastGenerated]
+    [data, query, lastGenerated]
   );
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [query, showAllPorts]);
+  }, [query]);
 
   useEffect(() => {
     const el = itemRefs.current[selectedIdx];
@@ -245,36 +492,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       const qOpt = query.trim() || null;
       try {
         switch (item.kind) {
-          case "timer": {
-            await invoke("start_countdown_timer", {
-              seconds: item.data.seconds,
-              label: item.data.label,
-            });
-            onNotify(`已启动 ${item.data.display} 倒计时：${item.data.label}`);
-            onSetQuery("");
-            break;
-          }
           case "utility":
             await copyValue(item.data.value, item.data.label);
-            break;
-          case "port":
-            if (secondary) {
-              await copyValue(String(item.data.pid), "PID");
-            } else {
-              setPendingKill({ name: item.data.process_name, pid: item.data.pid, port: item.data.port });
-            }
-            break;
-          case "process":
-            if (secondary) {
-              if (item.data.exe_path) {
-                await invoke("reveal_in_explorer", { path: item.data.exe_path });
-                onNotify(`已定位 ${item.data.name}`);
-              } else {
-                await copyValue(String(item.data.pid), "PID");
-              }
-            } else {
-              setPendingKill({ name: item.data.name, pid: item.data.pid });
-            }
             break;
           case "window": {
             const act = secondary ? "topmost" : "activate";
@@ -347,68 +566,19 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             break;
           case "script": {
             setRunningScript(true);
-            const isPlugin = item.data.source === "plugin" && Boolean(item.data.plugin_id);
-            const pluginId = item.data.plugin_id ?? "";
-            const scriptId = item.data.id;
-            const initialArgs = item.data.args ?? "";
-            const isLiveQuery = Boolean(item.data.live_query);
             onNotify(`正在执行「${item.data.title}」...`);
             try {
-              if (item.data.mode === "script_filter") {
-                const result = isPlugin
-                  ? await invoke<ScriptFilterResult>("run_plugin_script_filter", {
-                      pluginId,
-                      args: item.data.args ?? null,
-                      query: qOpt,
-                    })
-                  : await invoke<ScriptFilterResult>("run_script_filter", {
-                      id: scriptId,
-                      args: item.data.args ?? null,
-                      query: qOpt,
-                    });
-                const onRequery = isLiveQuery
-                  ? (nextQuery: string) =>
-                      isPlugin
-                        ? invoke<ScriptFilterResult>("run_plugin_script_filter", {
-                            pluginId,
-                            args: nextQuery,
-                            query: qOpt,
-                          })
-                        : invoke<ScriptFilterResult>("run_script_filter", {
-                            id: scriptId,
-                            args: nextQuery,
-                            query: qOpt,
-                          })
-                  : undefined;
-                setScriptOutput(null);
-                setScriptFilterOutput({
-                  title: item.data.title,
-                  result,
-                  liveQuery: isLiveQuery,
-                  initialFilter: initialArgs,
-                  onRequery,
-                });
-                onNotify(`插件返回 ${result.items.length} 条结果 (${result.duration_ms}ms)`);
-              } else {
-                const result = isPlugin
-                  ? await invoke<ScriptRunResult>("run_plugin_script", {
-                      pluginId,
-                      args: item.data.args ?? null,
-                      query: qOpt,
-                    })
-                  : await invoke<ScriptRunResult>("execute_script", {
-                      id: scriptId,
-                      args: item.data.args ?? null,
-                      query: qOpt,
-                    });
-                setScriptFilterOutput(null);
-                setScriptOutput({ title: item.data.title, result });
-                onNotify(
-                  result.exit_code === 0
-                    ? `执行完成 (${result.duration_ms}ms)`
-                    : `脚本退出码 ${result.exit_code}`
-                );
-              }
+              const result = await invoke<ScriptRunResult>("execute_script", {
+                id: item.data.id,
+                args: item.data.args ?? null,
+                query: qOpt,
+              });
+              setScriptOutput({ title: item.data.title, result });
+              onNotify(
+                result.exit_code === 0
+                  ? `执行完成 (${result.duration_ms}ms)`
+                  : `脚本退出码 ${result.exit_code}`
+              );
             } finally {
               setRunningScript(false);
             }
@@ -416,13 +586,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           }
           case "builtin": {
             const id = item.data.id;
-            if (item.data.tool) {
-              onTool(item.data.tool, item.data.url);
-            } else if (id === "open-link" && item.data.url) {
+            if (id === "open-link" && item.data.url) {
               await invoke("open_url", { url: item.data.url });
-            } else if (item.data.transform) {
-              await invoke("transform_clipboard", { action: item.data.transform, autoPaste: secondary });
-              onNotify(secondary ? "已粘贴转换结果" : "已复制转换结果");
             } else if (id === "uuid") {
               const res = await invoke<QuickUtilityResult>("generate_uuid");
               setLastGenerated(res);
@@ -441,11 +606,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               const res = await invoke<QuickUtilityResult>("get_local_ip");
               setLastGenerated(res);
               await copyValue(res.value, "本机 IP");
-            } else if (id === "ports") {
-              if (showAllPorts) setShowAllPorts(false);
-              else await loadManualPorts();
-            } else if (id === "processes") {
-              onSetQuery("ps ");
             } else if (id === "new_snippet") {
               setEditingSnippet(null);
               setShowScriptForm(false);
@@ -454,10 +614,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
               setEditingScript(null);
               setShowSnippetForm(false);
               setShowScriptForm(true);
-            } else if (id === "screen_ocr") {
-              await invoke("capture_screen_quick_action", { qr: false });
-            } else if (id === "screen_qr") {
-              await invoke("capture_screen_quick_action", { qr: true });
             } else if (id === "refresh") {
               const [appsCount, projCount] = await invoke<[number, number]>(
                 "refresh_launcher_index"
@@ -495,12 +651,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       data?.active_file_dialog,
       fetchLauncher,
       jumpPathToDialog,
-      loadManualPorts,
-      onTool,
       onNotify,
-      onSetQuery,
       query,
-      showAllPorts,
     ]
   );
 
@@ -514,7 +666,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         jumpPathToDialog,
         onNotify,
         onSetQuery,
-        onFileAction,
         fetchLauncher,
         onTogglePreview: () => setPreviewOpen((v) => !v),
         onEditSnippet: (snippet) => {
@@ -527,14 +678,12 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           setShowSnippetForm(false);
           setShowScriptForm(true);
         },
-        onRequestKill: (target) => setPendingKill(target),
       }),
     [
       copyValue,
       executeItem,
       fetchLauncher,
       jumpPathToDialog,
-      onFileAction,
       onNotify,
       onSetQuery,
       previewOpen,
@@ -571,8 +720,16 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     [menuState, getActionsForItem]
   );
 
+  const keyCtx = {
+    items, selectedIdx, executeItem, showSnippetForm, showScriptForm,
+    menuState, menuActions, openContextMenu, copyValue, query, onSetQuery,
+  };
+  const keyCtxRef = useRef(keyCtx);
+  keyCtxRef.current = keyCtx;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const ctx = keyCtxRef.current;
       const el = document.activeElement;
       const atInputEnd =
         !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
@@ -590,16 +747,14 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         {
           isMac,
           hasOpenDialog: Boolean(document.querySelector("dialog[open]")),
-          scriptFilterOpen: Boolean(scriptFilterOutput),
-          formOpen: showSnippetForm || showScriptForm,
-          cheatsheetActive,
-          menuOpen: Boolean(menuState),
-          menuActionCount: menuActions.length,
-          menuActiveIdx: menuState?.activeActionIdx ?? 0,
-          itemCount: items.length,
-          selectedIdx,
-          activeItem: items[selectedIdx] ?? null,
-          query,
+          formOpen: ctx.showSnippetForm || ctx.showScriptForm,
+          menuOpen: Boolean(ctx.menuState),
+          menuActionCount: ctx.menuActions.length,
+          menuActiveIdx: ctx.menuState?.activeActionIdx ?? 0,
+          itemCount: ctx.items.length,
+          selectedIdx: ctx.selectedIdx,
+          activeItem: ctx.items[ctx.selectedIdx] ?? null,
+          query: ctx.query,
           atInputEnd,
         }
       );
@@ -626,7 +781,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           return;
         case "menu_execute": {
           e.preventDefault();
-          const act = menuActions[intent.actionIdx];
+          const act = ctx.menuActions[intent.actionIdx];
           setMenuState(null);
           if (act) act.run();
           return;
@@ -639,27 +794,27 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         case "navigate_parent_dir":
           e.preventDefault();
           e.stopPropagation();
-          onSetQuery(intent.nextQuery);
+          ctx.onSetQuery(intent.nextQuery);
           return;
         case "drill_into_dir":
           e.preventDefault();
-          onSetQuery(intent.nextQuery);
+          ctx.onSetQuery(intent.nextQuery);
           return;
         case "open_context_menu": {
           e.preventDefault();
-          const active = items[selectedIdx];
-          if (active) openContextMenu(active);
+          const active = ctx.items[ctx.selectedIdx];
+          if (active) ctx.openContextMenu(active);
           return;
         }
         case "copy_path":
           e.preventDefault();
-          copyValue(intent.path, "路径");
+          ctx.copyValue(intent.path, "路径");
           return;
         case "execute_index": {
-          const target = items[intent.index];
+          const target = ctx.items[intent.index];
           if (target) {
             e.preventDefault();
-            executeItem(target, intent.secondary);
+            ctx.executeItem(target, intent.secondary);
           }
           return;
         }
@@ -672,21 +827,23 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [
-    items,
-    selectedIdx,
-    executeItem,
-    scriptFilterOutput,
-    showSnippetForm,
-    showScriptForm,
-    cheatsheetActive,
-    menuState,
-    menuActions,
-    openContextMenu,
-    copyValue,
-    query,
-    onSetQuery,
-  ]);
+  }, []);
+
+  const setItemRef = useCallback((idx: number, el: HTMLDivElement | null) => {
+    itemRefs.current[idx] = el;
+  }, []);
+
+  const handleRowHover = useCallback((idx: number) => {
+    setSelectedIdx((prev) => (prev === idx ? prev : idx));
+  }, []);
+
+  const handleRowContextMenu = useCallback(
+    (idx: number, item: UnifiedItem, x: number, y: number) => {
+      setSelectedIdx(idx);
+      openContextMenu(item, x, y);
+    },
+    [openContextMenu]
+  );
 
   const activeItem = items[selectedIdx] ?? null;
 
@@ -742,14 +899,8 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
   const actionHint = useMemo(() => {
     if (!activeItem) return { primary: "Enter 执行", secondary: null as string | null };
     switch (activeItem.kind) {
-      case "timer":
-        return { primary: "↵ 启动倒计时", secondary: null };
       case "utility":
         return { primary: "↵ 复制结果", secondary: null };
-      case "port":
-        return { primary: "↵ 结束进程", secondary: "⇧↵ 复制 PID" };
-      case "process":
-        return { primary: "↵ 结束进程", secondary: "⇧↵ 定位程序" };
       case "window":
         return { primary: "↵ 切换窗口", secondary: "⇧↵ 置顶 / 右键分屏" };
       case "syscmd":
@@ -774,7 +925,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
       case "script":
         return { primary: "↵ 运行脚本", secondary: null };
       case "builtin":
-        if (activeItem.data.transform) return { primary: "↵ 转换并复制", secondary: "⇧↵ 转换并粘贴" };
         return { primary: "↵ 执行命令", secondary: null };
       case "web":
         return { primary: "↵ 浏览器打开", secondary: null };
@@ -790,32 +940,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         if (menuState) setMenuState(null);
       }}
     >
-      {pendingKill && (
-        <dialog ref={killDialog} aria-label="确认结束进程" onCancel={() => setPendingKill(null)}
-          onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}
-          className="flinx-glass-popover fixed inset-0 m-auto w-96 rounded-xl p-5 text-zinc-200 backdrop:bg-black/50">
-          <h2 className="flex items-center gap-2 font-semibold"><Skull size={18} className="text-rose-400" />确认结束进程？</h2>
-          <p className="my-3 break-all font-mono text-sm">{pendingKill.name} · PID {pendingKill.pid}
-            {pendingKill.port && ` · 端口 ${pendingKill.port}`}</p>
-          <p className="text-xs text-zinc-400">未保存的更改可能丢失。</p>
-          <div className="mt-5 flex justify-end gap-2 text-sm">
-            <button className="rounded-md bg-white/10 px-4" onClick={() => setPendingKill(null)}>取消</button>
-            <button className="flex items-center gap-1 rounded-md bg-rose-700 px-4 text-white" onClick={async () => {
-              if (killing.current) return;
-              killing.current = true;
-              setPendingKill(null);
-              try {
-                onNotify(await invoke<string>("kill_port_process", { pid: pendingKill.pid, expectedName: pendingKill.name }));
-              } catch (error) { onNotify(String(error)); }
-              finally {
-                killing.current = false;
-                fetchLauncher();
-                if (showAllPorts) loadManualPorts();
-              }
-            }}><Skull size={14} />结束进程</button>
-          </div>
-        </dialog>
-      )}
       {/* Active File Dialog Quick Switch Banner */}
       {data?.active_file_dialog && (
         <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/12 px-4 py-1.5 text-xs text-amber-200">
@@ -840,19 +964,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         onSaved={fetchLauncher}
         onNotify={onNotify}
       />
-
-      {/* Script Filter Output Panel */}
-      {scriptFilterOutput && (
-        <ScriptFilterPanel
-          title={scriptFilterOutput.title}
-          result={scriptFilterOutput.result}
-          liveQuery={scriptFilterOutput.liveQuery}
-          initialFilter={scriptFilterOutput.initialFilter}
-          onRequery={scriptFilterOutput.onRequery}
-          onClose={() => setScriptFilterOutput(null)}
-          onNotify={onNotify}
-        />
-      )}
 
       {/* Inline Custom Script Creation / Edit Drawer */}
       <ScriptFormDrawer
@@ -977,14 +1088,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         </div>
       )}
 
-      {/* Main Split Area: Command Cheatsheet OR Unified Command List + Optional Quick Preview Side Pane */}
-      {cheatsheetActive ? (
-        <CommandCheatsheet
-          query={query}
-          onSelectInsert={(text) => onSetQuery(text)}
-          onNotify={onNotify}
-        />
-      ) : (
+      {/* Main Split Area: Unified Command List + Optional Quick Preview Side Pane */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flinx-scroll-mask min-w-0 flex-1 overflow-y-auto px-3.5 py-2.5 space-y-0.5">
         {items.length === 0 ? (
@@ -994,562 +1098,20 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
           </div>
         ) : (
           items.map((item, idx) => {
-            const isSelected = idx === selectedIdx;
             const showHeader = item.section !== lastSection;
             lastSection = item.section;
-
-            if (item.kind === "timer") {
-              return (
-                <div key={item.id}>
-                  {showHeader && (
-                    <div className="flinx-section-label px-2 pb-1 pt-1.5 text-zinc-500">
-                      {item.section}
-                    </div>
-                  )}
-                  <div
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    onMouseMove={() => setSelectedIdx(idx)}
-                    onClick={() => executeItem(item, false)}
-                    className={`flinx-pressable flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
-                      isSelected
-                        ? "border-emerald-400/45 bg-gradient-to-r from-emerald-500/18 via-emerald-500/8 to-transparent"
-                        : "border-white/8 bg-white/[0.03]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
-                        <Timer className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <div className="text-xs font-medium text-emerald-300">
-                          {isMac ? "倒计时到期时显示 Flinx 提醒" : "后台倒计时提醒（到期弹出 Windows 通知）"}
-                        </div>
-                        <div className="text-[17px] font-semibold text-zinc-50">
-                          {item.data.display} · {item.data.label}
-                        </div>
-                      </div>
-                    </div>
-                    <kbd className="flinx-keycap rounded-lg border border-emerald-400/35 bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200">
-                      ↵ 开始计时
-                    </kbd>
-                  </div>
-                </div>
-              );
-            }
-
-            if (item.kind === "utility") {
-              const colorMatch = item.data.label.match(/#[0-9A-Fa-f]{6}/);
-              const isMultiline = item.data.value.includes("\n");
-              return (
-                <div key={item.id}>
-                  {showHeader && (
-                    <div className="flinx-section-label px-2 pb-1 pt-1.5 text-zinc-500">
-                      {item.section}
-                    </div>
-                  )}
-                  <div
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    onMouseMove={() => setSelectedIdx(idx)}
-                    onClick={() => executeItem(item, false)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setSelectedIdx(idx);
-                      openContextMenu(item, e.clientX, e.clientY);
-                    }}
-                    className={`flinx-pressable relative flex cursor-pointer items-center justify-between gap-4 rounded-2xl border px-4 py-3 ${
-                      isSelected
-                        ? "border-amber-400/45 bg-gradient-to-r from-amber-500/18 via-amber-500/8 to-transparent shadow-[0_8px_32px_-12px_rgba(245,158,11,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]"
-                        : "border-white/8 bg-white/[0.03] hover:bg-white/[0.05]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      {colorMatch ? (
-                        <div
-                          className="h-11 w-11 shrink-0 rounded-xl border border-white/25 shadow-lg"
-                          style={{ backgroundColor: colorMatch[0] }}
-                        />
-                      ) : (
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]">
-                          <Calculator className="h-5 w-5" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-amber-300/85">
-                          {item.data.label}
-                        </div>
-                        {isMultiline ? (
-                          <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-xs text-zinc-200 select-text">
-                            {item.data.value}
-                          </pre>
-                        ) : (
-                          <div className="flinx-hero-value mt-0.5 truncate font-mono text-[22px] font-semibold text-zinc-50">
-                            {item.data.value}
-                          </div>
-                        )}
-                        {item.data.subtitle && (
-                          <div className="mt-0.5 truncate text-xs text-zinc-400">
-                            {item.data.subtitle}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <kbd className="flinx-keycap flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/18 px-2.5 py-1.5 text-xs font-medium text-amber-200">
-                      <CornerDownLeft className="h-3.5 w-3.5" /> 复制
-                    </kbd>
-                  </div>
-                </div>
-              );
-            }
-
             return (
-              <div key={item.id}>
-                {showHeader && (
-                  <div className="flinx-section-label px-2.5 pb-1 pt-3 first:pt-1 text-zinc-500">
-                    {item.section}
-                  </div>
-                )}
-                <div
-                  ref={(el) => {
-                    itemRefs.current[idx] = el;
-                  }}
-                  onMouseMove={() => setSelectedIdx(idx)}
-                  onClick={() => executeItem(item, false)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setSelectedIdx(idx);
-                    openContextMenu(item, e.clientX, e.clientY);
-                  }}
-                  className="flinx-pressable group relative flex cursor-pointer items-center justify-between gap-3 rounded-[13px] px-3 py-2"
-                >
-                  {isSelected && (
-                    <motion.div
-                      layoutId="launcher-active-row"
-                      transition={{ type: "spring", bounce: 0, duration: 0.2 }}
-                      className="pointer-events-none absolute inset-0 rounded-[13px] bg-white/[0.085] ring-1 ring-amber-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
-                    >
-                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500 shadow-[0_0_8px_rgba(245,158,11,0.7)]" />
-                    </motion.div>
-                  )}
-
-                  <div className="relative z-10 flex min-w-0 flex-1 items-center gap-3">
-                    {item.kind === "window" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-violet-500/30 bg-violet-500/15 text-violet-300">
-                          <AppWindow className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            {item.data.is_topmost && (
-                              <span className="rounded bg-amber-500/20 px-1 py-0.2 text-xs text-amber-300">
-                                置顶
-                              </span>
-                            )}
-                            <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.2 text-xs text-violet-300">
-                              窗口
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">
-                            {item.data.process_name} · PID {item.data.pid}
-                            {item.data.is_minimized ? " · 已最小化" : ""}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "syscmd" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/25 bg-rose-500/12 text-rose-300">
-                          <Power className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.2 text-xs text-rose-300">
-                              系统指令
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">
-                            {item.data.subtitle}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "ide" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-500/30 bg-indigo-500/15 text-indigo-300">
-                          <Code2 className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.name}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-xs text-indigo-300">
-                              {item.data.ide_label}
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "bookmark" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/15 text-cyan-300">
-                          <Bookmark className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.2 text-xs text-cyan-300">
-                              {item.data.browser}
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">{item.data.url}</div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "app" && (
-                      <>
-                        {item.data.icon_data_url ? (
-                          <img
-                            src={item.data.icon_data_url}
-                            alt=""
-                            className="h-7 w-7 shrink-0 rounded-md object-contain"
-                          />
-                        ) : (
-                          <div
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br text-xs font-bold tracking-tight ${monogramHue(
-                              item.data.name
-                            )}`}
-                          >
-                            {appMonogram(item.data.name)}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.name}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">
-                              {item.data.category === "system" ? "系统" : "应用"}
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "project" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-500/25 bg-sky-500/12 text-sky-300">
-                          <FolderGit2 className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.name}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-sky-500/12 px-1.5 py-0.2 text-xs text-sky-300">
-                              Git
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "file" && (
-                      <>
-                        {item.data.is_dir ? (
-                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12 text-amber-300">
-                            <Folder className="h-3.5 w-3.5" />
-                          </div>
-                        ) : (
-                          (() => {
-                            const badge = fileExtBadge(item.data.name);
-                            return badge ? (
-                              <div
-                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold ${badge.color}`}
-                              >
-                                {badge.label.slice(0, 3)}
-                              </div>
-                            ) : (
-                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
-                                <File className="h-3.5 w-3.5" />
-                              </div>
-                            );
-                          })()
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.name}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 text-xs text-zinc-400">
-                              {item.data.is_dir ? "文件夹" : "文件"}
-                            </span>
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">{item.data.path}</div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "snippet" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12 text-amber-300">
-                          <FileCode2 className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            {item.data.keyword && (
-                              <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-xs text-amber-300">
-                                {item.data.keyword}
-                              </span>
-                            )}
-                          </div>
-                          <div className="truncate text-xs text-zinc-500">
-                            {item.data.body.replace(/\s+/g, " ")}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "script" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
-                          <Terminal className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.title}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            {item.data.keyword && (
-                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-xs text-emerald-300">
-                                {item.data.keyword}
-                                {item.data.args ? ` ${item.data.args}` : ""}
-                              </span>
-                            )}
-                            {item.data.source === "plugin" && (
-                              <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[11px] text-sky-300">
-                                插件
-                              </span>
-                            )}
-                            <span className="rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs uppercase text-zinc-400">
-                              {item.data.shell}
-                            </span>
-                          </div>
-                          <div className="truncate font-mono text-xs text-zinc-500">
-                            {item.data.rendered_preview ?? item.data.script}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "port" && (
-                      <>
-                        <div className="flex h-7 w-14 shrink-0 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/12 font-mono text-xs font-semibold text-emerald-300">
-                          :{item.data.port}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              {item.data.process_name}
-                            </span>
-                            <span className="font-mono text-xs text-zinc-500">
-                              {item.data.protocol} · PID {item.data.pid} · {item.data.memory_mb} MB
-                            </span>
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "process" && (
-                      <>
-                        <div
-                          className={`flex h-7 w-[72px] shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-semibold tabular-nums ${
-                            item.data.memory_mb >= 512
-                              ? "border-rose-500/30 bg-rose-500/15 text-rose-300"
-                              : item.data.memory_mb >= 150
-                              ? "border-amber-500/30 bg-amber-500/12 text-amber-300"
-                              : "border-sky-500/25 bg-sky-500/10 text-sky-300"
-                          }`}
-                        >
-                          {formatMemoryMb(item.data.memory_mb)}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              <HighlightedText
-                                text={item.data.name}
-                                indices={item.data.matched_indices}
-                              />
-                            </span>
-                            <span className="shrink-0 rounded bg-white/6 px-1.5 py-0.2 font-mono text-xs text-zinc-400 tabular-nums">
-                              PID {item.data.pid}
-                            </span>
-                          </div>
-                          {(item.data.cmd_preview || item.data.exe_path) && (
-                            <div className="truncate font-mono text-xs text-zinc-500">
-                              {item.data.cmd_preview || item.data.exe_path}
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "builtin" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
-                          {item.data.icon === "transform" && <Code2 className="h-3.5 w-3.5 text-sky-300" />}
-                          {item.data.icon === "uuid" && <KeyRound className="h-3.5 w-3.5 text-amber-300" />}
-                          {item.data.icon === "ts" && <Clock className="h-3.5 w-3.5 text-sky-300" />}
-                          {item.data.icon === "pwd" && <Sparkles className="h-3.5 w-3.5 text-emerald-300" />}
-                          {item.data.icon === "ip" && <Wifi className="h-3.5 w-3.5 text-violet-300" />}
-                          {item.data.icon === "ports" && <Network className="h-3.5 w-3.5 text-emerald-300" />}
-                          {item.data.icon === "processes" && <Activity className="h-3.5 w-3.5 text-rose-300" />}
-                          {item.data.icon === "new_snippet" && <Plus className="h-3.5 w-3.5 text-amber-300" />}
-                          {item.data.icon === "new_script" && <Terminal className="h-3.5 w-3.5 text-emerald-300" />}
-                          {item.data.icon === "refresh" && <RefreshCw className="h-3.5 w-3.5 text-zinc-300" />}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              {item.data.title}
-                            </span>
-                            <span className="truncate text-xs text-zinc-500">
-                              {item.data.subtitle}
-                            </span>
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "grep" && (
-                      <>
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/12">
-                          <FileCode2 className="h-4 w-4 text-amber-300" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-zinc-100">
-                              {item.data.file_name}
-                            </span>
-                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[11px] text-amber-300 tabular-nums">
-                              :{item.data.line_number}
-                            </span>
-                            <span className="truncate font-mono text-[11px] text-zinc-500">
-                              {item.data.rel_path}
-                            </span>
-                          </div>
-                          <div className="truncate font-mono text-xs text-zinc-300">
-                            {item.data.line_text}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {item.kind === "web" && (
-                      <>
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300">
-                          <Globe className="h-3.5 w-3.5 text-sky-300" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-sm text-zinc-200">
-                            在 {item.engineName} 搜索{" "}
-                            <span className="font-medium text-amber-300">“{item.query}”</span>
-                          </span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  {/* Right quick actions + more menu trigger + Alt+1..9 */}
-                  <div className="relative z-10 flex shrink-0 items-center gap-1.5">
-                    {(item.kind === "port" || item.kind === "process") && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          executeItem(item, false);
-                        }}
-                        className="flex items-center gap-1 rounded-md bg-red-500/15 px-2 py-0.5 text-xs font-medium text-red-300 hover:bg-red-500/30"
-                      >
-                        <Skull className="h-3 w-3" /> 结束
-                      </button>
-                    )}
-
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedIdx(idx);
-                        openContextMenu(item, e.clientX, e.clientY);
-                      }}
-                      title={`更多操作 (右键 / ${primary}+K)`}
-                      className={`rounded-md p-1 text-zinc-400 transition hover:bg-white/12 hover:text-zinc-100 ${
-                        isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                      }`}
-                    >
-                      <MoreHorizontal className="h-3.5 w-3.5" />
-                    </button>
-
-                    {idx < 9 && item.kind !== "port" && item.kind !== "process" && (
-                      <span
-                        className={`flinx-keycap rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${
-                          isSelected
-                            ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/25"
-                            : "bg-white/5 text-zinc-500"
-                        }`}
-                      >
-                        {isMac ? "⌥" : "Alt"}+{idx + 1}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <LauncherItemRow
+                key={item.id}
+                item={item}
+                idx={idx}
+                isSelected={idx === selectedIdx}
+                showHeader={showHeader}
+                setItemRef={setItemRef}
+                onHover={handleRowHover}
+                onExecute={executeItem}
+                onContextMenu={handleRowContextMenu}
+              />
             );
           })
         )}
@@ -1571,7 +1133,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
         onNotify={onNotify}
       />
       </div>
-      )}
 
       {/* Floating Right-Click / Ctrl+K Context Action Menu */}
       <ActionMenu
@@ -1588,15 +1149,6 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
 
       {/* Single Unified Contextual HUD Footer */}
       <div className="flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-400">
-        {cheatsheetActive ? (
-          <div className="flex items-center gap-2.5">
-            <span className="font-medium text-amber-300">↵ 填入命令</span>
-            <span className="text-zinc-600">·</span>
-            <span className="text-zinc-300">↑↓ 选择</span>
-            <span className="text-zinc-600">·</span>
-            <span className="text-zinc-300">Esc 退出速查</span>
-          </div>
-        ) : (
         <div className="flex items-center gap-2.5">
           <span className="font-medium text-amber-300">{actionHint.primary}</span>
           {actionHint.secondary && (
@@ -1631,25 +1183,7 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
             </button>
           )}
         </div>
-        )}
         <div className="flex items-center gap-2 text-[10.5px] text-zinc-500 tabular-nums">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSetQuery("?");
-            }}
-            className={`flinx-pressable rounded-md px-1.5 py-0.5 transition ${
-              cheatsheetActive
-                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
-                : "bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-amber-200"
-            }`}
-          >
-            ? 速查
-          </button>
-          <span className="opacity-40">·</span>
-          <span>ps 进程</span>
-          <span className="opacity-40">·</span>
           <span>{isMac ? "Finder" : "w 窗口"}</span>
           <span className="opacity-40">·</span>
           <span>p 项目</span>

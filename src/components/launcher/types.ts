@@ -7,22 +7,14 @@ import type {
   GitProject,
   GrepMatch,
   IdeProject,
-  ParsedTimerSpec,
-  PortInfo,
-  ProcessEntry,
   QuickUtilityResult,
   ScriptCommand,
   Snippet,
   SystemCommandEntry,
-  TransformAction,
   WindowEntry,
 } from "../../types/flinx";
-import type { FileAction } from "../QuickActions";
-import type { Tool } from "../textCommands";
 
 export interface LauncherViewProps {
-  onTool: (tool: Tool, value?: string) => void;
-  onFileAction: (path: string, action: FileAction) => void;
   query: string;
   onSetQuery: (next: string) => void;
   onNotify: (msg: string) => void;
@@ -38,33 +30,12 @@ export type BuiltinCmd = {
     | "ts"
     | "pwd"
     | "ip"
-    | "ports"
-    | "processes"
     | "new_snippet"
     | "new_script"
     | "refresh"
-    | "transform";
-  transform?: TransformAction;
-  tool?: Tool;
+    | "open_link";
   url?: string;
 };
-
-export const TEXT_ACTIONS: [TransformAction, string, string][] = [
-  ["json_pretty", "JSON 格式化", "json pretty format 美化"],
-  ["json_minify", "JSON 压缩", "json min minify compact"],
-  ["base64_encode", "Base64 编码", "base64 b64 encode"],
-  ["base64_decode", "Base64 解码", "base64 b64 decode"],
-  ["url_encode", "URL 编码", "url encode 网址"],
-  ["url_decode", "URL 解码", "url decode 网址"],
-  ["trim_lines", "逐行去空白", "trim 清理 空格"],
-  ["unique_lines", "按行去重", "uniq unique dedup 去重 重复行"],
-  ["remove_blank_lines", "删除空行", "blank 空行 清理"],
-  ["uppercase", "转为大写", "upper uppercase"],
-  ["lowercase", "转为小写", "lower lowercase"],
-  ["sha256", "SHA-256 摘要", "sha256 hash"],
-  ["timestamp_to_date", "时间戳转日期", "timestamp date"],
-  ["date_to_timestamp", "日期转时间戳", "date timestamp"],
-];
 
 export const BUILTIN_COMMANDS: BuiltinCmd[] = [
   {
@@ -96,24 +67,10 @@ export const BUILTIN_COMMANDS: BuiltinCmd[] = [
     icon: "ip",
   },
   {
-    id: "ports",
-    title: "查看本地监听端口",
-    subtitle: "输入 :3000 可快速过滤并结束进程",
-    keywords: "port ports netstat 端口 进程 kill",
-    icon: "ports",
-  },
-  {
-    id: "processes",
-    title: "进程管理与内存排行 (ps / kill)",
-    subtitle: "输入 ps 或 kill <名称> 按内存排序，确认后终止进程",
-    keywords: "ps proc kill task process memory 进程 内存 杀进程",
-    icon: "processes",
-  },
-  {
     id: "new_snippet",
-    title: "新建快捷片段 / 全局自动展开词",
-    subtitle: "支持 {{date}} {{uuid}} {{clipboard}} {{cursor}} 与全局 ;展开",
-    keywords: "snippet template prompt expander 新建 片段 自动展开",
+    title: "新建快捷片段",
+    subtitle: "支持 {{date}} {{time}} {{uuid}} {{clipboard}} 模板变量",
+    keywords: "snippet template prompt 新建 片段",
     icon: "new_snippet",
   },
   {
@@ -130,31 +87,10 @@ export const BUILTIN_COMMANDS: BuiltinCmd[] = [
     keywords: "refresh reload reindex 刷新 索引",
     icon: "refresh",
   },
-  ...(!isMac
-    ? ([
-        {
-          id: "screen_ocr",
-          title: "一步框选截图 OCR 识别文字",
-          subtitle: "直接框选屏幕任意区域并调用本机 Windows OCR 提取文字",
-          keywords: "ocr screen capture 截图 识别 文字",
-          icon: "transform",
-        },
-        {
-          id: "screen_qr",
-          title: "一步框选截图识别二维码",
-          subtitle: "直接框选屏幕二维码并离线解码，不自动打开链接",
-          keywords: "qr qrcode scan 扫码 截图 二维码",
-          icon: "transform",
-        },
-      ] as BuiltinCmd[])
-    : []),
 ];
 
 export type UnifiedItem =
-  | { kind: "timer"; id: string; section: string; score: number; data: ParsedTimerSpec }
   | { kind: "utility"; id: string; section: string; score: number; data: QuickUtilityResult }
-  | { kind: "port"; id: string; section: string; score: number; data: PortInfo }
-  | { kind: "process"; id: string; section: string; score: number; data: ProcessEntry }
   | { kind: "window"; id: string; section: string; score: number; data: WindowEntry }
   | { kind: "syscmd"; id: string; section: string; score: number; data: SystemCommandEntry }
   | { kind: "app"; id: string; section: string; score: number; data: AppEntry }

@@ -1,13 +1,13 @@
-import { isMac, primary, primaryPressed, stackKey } from "../platform";
-import ClipboardDiff from "./ClipboardDiff";
+import { primary, stackKey } from "../platform";
 import {
   type ClipboardKindFilter,
   extractCssColor,
   extractSourceApps,
+  filterBySourceApp,
   filterClipboardItems,
 } from "./clipboardHelpers";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -19,13 +19,9 @@ import {
   Eye,
   EyeOff,
   FileText,
-  FileDiff,
   FolderOpen,
   Image as ImageIcon,
   Layers,
-  ListChecks,
-  ScanText,
-  ScanQrCode,
   Pin,
   PinOff,
   Play,
@@ -41,13 +37,9 @@ import type {
   ImageMetadata,
   PasteStackSnapshot,
   RedactResult,
-  TransformAction,
-  TransformOption,
 } from "../types/flinx";
 
 interface ClipboardViewProps {
-  onTools: (text: string) => void;
-  onRecognize: (id: number, kind: "qr" | "ocr") => void;
   query: string;
   initialPrivacyMask?: boolean;
   onNotify: (msg: string) => void;
@@ -87,9 +79,33 @@ function formatRelativeTime(ms: number): string {
   return `${Math.floor(diffSec / 86400)}d 前`;
 }
 
+function SlideDrawer({
+  open,
+  className,
+  children,
+}: {
+  open: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: "auto" }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ type: "spring", bounce: 0, duration: 0.22 }}
+          className={`overflow-hidden border-b ${className}`}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
 export default function ClipboardView({
-  onTools,
-  onRecognize,
   query,
   initialPrivacyMask = false,
   onNotify,
@@ -101,29 +117,10 @@ export default function ClipboardView({
   const [sourceAppFilter, setSourceAppFilter] = useState<string>("all");
   const [tags, setTags] = useState<string[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [marked, setMarked] = useState<number[]>([]);
-  const [multi, setMulti] = useState(false);
-  const [comparing, setComparing] = useState(false);
-  const first = marked.length === 2 ? items.find(item => item.id === marked[0]) : undefined;
-  const second = marked.length === 2 ? items.find(item => item.id === marked[1]) : undefined;
-  const cancelMulti = () => {
-    setComparing(false);
-    setMarked([]);
-    setMulti(false);
-  };
-  const [separator, setSeparator] = useState("\n");
   const loadSeq = useRef(0);
-  const transformSeq = useRef(0);
-  const toggleMark = (id: number) => {
-    setComparing(false);
-    setMulti(true);
-    setMarked(prev => prev.includes(id) ? prev.filter(n => n !== id) : [...prev, id]);
-  };
   const [privacyMask, setPrivacyMask] = useState(initialPrivacyMask);
   const [redactPreview, setRedactPreview] = useState<RedactResult | null>(null);
   const [showRedacted, setShowRedacted] = useState(false);
-  const [transforms, setTransforms] = useState<TransformOption[]>([]);
-  const [transformedOutput, setTransformedOutput] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState<string | null>(null);
   const [imageMeta, setImageMeta] = useState<ImageMetadata | null>(null);
   const [saveSnippetItem, setSaveSnippetItem] = useState<ClipboardItem | null>(null);
@@ -181,8 +178,6 @@ export default function ClipboardView({
         limit: 2000,
       });
       if (seq !== loadSeq.current) return;
-      const available = new Set(list.filter(item => item.kind !== "image").map(item => item.id));
-      setMarked(prev => prev.filter(id => available.has(id)));
       setItems(list);
       setSelectedIdx((prev) => (list.length === 0 ? 0 : Math.min(prev, list.length - 1)));
     } catch {
@@ -190,13 +185,20 @@ export default function ClipboardView({
     }
   }, [query, kindFilter, tagFilter]);
 
+  const loadItemsRef = useRef(loadItems);
+  const loadPasteStackRef = useRef(loadPasteStack);
+  loadItemsRef.current = loadItems;
+  loadPasteStackRef.current = loadPasteStack;
+
   useEffect(() => {
-    cancelMulti();
     setSelectedIdx(0);
     loadItems();
+  }, [loadItems]);
+
+  useEffect(() => {
     loadTags();
     loadPasteStack();
-  }, [loadItems, loadTags, loadPasteStack]);
+  }, [loadTags, loadPasteStack]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -210,12 +212,12 @@ export default function ClipboardView({
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    if (!isTauri()) {
       return;
     }
     const unlistenClip = listen("flinx://clipboard-updated", () => {
-      loadItems();
-      loadPasteStack();
+      loadItemsRef.current();
+      loadPasteStackRef.current();
     });
     const unlistenStack = listen<PasteStackSnapshot>("flinx://paste-stack-updated", (e) => {
       if (e.payload) setPasteStack(e.payload);
@@ -224,15 +226,16 @@ export default function ClipboardView({
       unlistenClip.then((fn) => fn());
       unlistenStack.then((fn) => fn());
     };
-  }, [loadItems, loadPasteStack]);
+  }, []);
 
-  const sourceApps = useMemo(
-    () => extractSourceApps(filterClipboardItems(items, kindFilter, "all")),
+  const kindFiltered = useMemo(
+    () => filterClipboardItems(items, kindFilter, "all"),
     [items, kindFilter]
   );
+  const sourceApps = useMemo(() => extractSourceApps(kindFiltered), [kindFiltered]);
   const displayItems = useMemo(
-    () => filterClipboardItems(items, kindFilter, sourceAppFilter),
-    [items, kindFilter, sourceAppFilter]
+    () => filterBySourceApp(kindFiltered, sourceAppFilter),
+    [kindFiltered, sourceAppFilter]
   );
 
   useEffect(() => {
@@ -251,37 +254,30 @@ export default function ClipboardView({
 
   useEffect(() => {
     let current = true;
-    ++transformSeq.current;
-    setTransformedOutput(null);
     setEditingContent(null);
     setShowRedacted(privacyMask);
     setImageMeta(null);
     setRedactPreview(null);
-    setTransforms([]);
 
-    if (!selected) {
-      setRedactPreview(null);
-      setTransforms([]);
-      return;
-    }
+    if (!selected) return;
 
-    if (selected.kind === "image") {
-      setRedactPreview(null);
-      setTransforms([]);
-      invoke<ImageMetadata>("inspect_clipboard_image", { path: selected.content })
-        .then(meta => { if (current) setImageMeta(meta); })
+    const timer = window.setTimeout(() => {
+      if (selected.kind === "image") {
+        invoke<ImageMetadata>("inspect_clipboard_image", { path: selected.content })
+          .then((meta) => { if (current) setImageMeta(meta); })
+          .catch(() => {});
+        return;
+      }
+
+      invoke<RedactResult>("redact_preview", { input: selected.content })
+        .then((result) => { if (current) setRedactPreview(result); })
         .catch(() => {});
-      return () => { current = false; };
-    }
+    }, 60);
 
-    invoke<RedactResult>("redact_preview", { input: selected.content })
-      .then(result => { if (current) setRedactPreview(result); })
-      .catch(() => {});
-
-    invoke<TransformOption[]>("detect_transforms", { input: selected.content })
-      .then(result => { if (current) setTransforms(result); })
-      .catch(() => {});
-    return () => { current = false; };
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [selected?.id, selected?.content, selected?.kind, privacyMask]);
 
   // Keep keyboard-selected row visible in virtualized list
@@ -289,7 +285,7 @@ export default function ClipboardView({
     const el = listRef.current;
     if (!el) return;
     const itemTop = selectedIdx * ROW_HEIGHT;
-    const itemBottom = itemTop + ROW_HEIGHT + 2 * parseFloat(getComputedStyle(el).paddingTop);
+    const itemBottom = itemTop + ROW_HEIGHT + 16;
     if (itemTop < el.scrollTop) {
       el.scrollTop = itemTop;
     } else if (itemBottom > el.scrollTop + el.clientHeight) {
@@ -332,19 +328,7 @@ export default function ClipboardView({
         setCtxMenu(null);
         return;
       }
-      if (e.key === "Escape" && multi) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (comparing && marked.length === 2) setComparing(false);
-        else cancelMulti();
-        return;
-      }
       if (displayItems.length === 0 || e.isComposing || (e.target instanceof HTMLElement && e.target.closest("select,button:not([data-clip-row])"))) return;
-      if (primaryPressed(e) && e.code === "Space" && selected && selected.kind !== "image") {
-        e.preventDefault();
-        if (!e.repeat) toggleMark(selected.id);
-        return;
-      }
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIdx((i) => Math.min(i + 1, displayItems.length - 1));
@@ -353,16 +337,12 @@ export default function ClipboardView({
         setSelectedIdx((i) => Math.max(i - 1, 0));
       } else if (e.key === "Enter" && selected) {
         e.preventDefault();
-        if (multi) {
-          if (!e.repeat && selected.kind !== "image") toggleMark(selected.id);
-        } else {
-          handlePaste(selected, e.shiftKey, true);
-        }
+        handlePaste(selected, e.shiftKey, true);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [displayItems.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu, multi, comparing, marked.length]);
+  }, [displayItems.length, selected, handlePaste, saveSnippetItem, tagEditItem, editingContent, ctxMenu]);
 
   const handleTogglePrivacyMask = async () => {
     const next = !privacyMask;
@@ -460,43 +440,10 @@ export default function ClipboardView({
       });
       setSaveSnippetItem(null);
       onRefreshStatus?.();
-      onNotify("已存为快捷片段（同时支持全局文本自动展开）");
+      onNotify("已存为快捷片段");
     } catch (e) {
       onNotify(`保存失败: ${String(e)}`);
     }
-  };
-
-  const handleTransform = async (action: TransformAction) => {
-    if (!selected) return;
-    const seq = ++transformSeq.current;
-    try {
-      const res = await invoke<string>("apply_transform", {
-        input: selected.content,
-        action,
-      });
-      if (seq === transformSeq.current) setTransformedOutput(res);
-    } catch (e) {
-      onNotify(String(e));
-    }
-  };
-
-  const handleCopyCustom = async (text: string, redact = false, autoPaste = false) => {
-    try {
-      await invoke("copy_text", { text, redact, autoPaste });
-      onNotify(autoPaste ? "已粘贴" : redact ? "已脱敏并复制到剪贴板" : "已复制到剪贴板");
-      return true;
-    } catch (e) {
-      onNotify(String(e));
-      return false;
-    }
-  };
-
-  const merge = async (autoPaste: boolean) => {
-    const byId = new Map(items.map(item => [item.id, item]));
-    const rows = marked.map(id => byId.get(id));
-    if (rows.length < 2 || rows.some(item => !item || item.kind === "image")) return;
-    const text = rows.map(item => item!.content).join(separator);
-    if (await handleCopyCustom(text, false, autoPaste)) cancelMulti();
   };
 
   const openRowContextMenu = (item: ClipboardItem, clientX: number, clientY: number) => {
@@ -589,10 +536,6 @@ export default function ClipboardView({
         </div>
 
         <div className="flex items-center gap-1.5 text-xs text-zinc-500">
-          <button title="多选文本" aria-pressed={multi} onClick={() => multi ? cancelMulti() : setMulti(true)}
-            className={`rounded-md px-2 ${multi ? "bg-amber-500/15 text-amber-300" : "text-zinc-400 hover:bg-white/6"}`}>
-            <ListChecks className="h-4 w-4" />
-          </button>
           <button
             onClick={handleToggleStackRecord}
             title={`顺序粘贴 (${stackKey})`}
@@ -635,189 +578,138 @@ export default function ClipboardView({
       </div>
 
       {/* Sequential Paste Stack Collapsible Bar */}
-      <AnimatePresence>
-        {showStackDrawer && (pasteStack.items.length > 0 || pasteStack.recording) && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ type: "spring", bounce: 0, duration: 0.22 }}
-            className="overflow-hidden border-b border-sky-500/25 bg-sky-500/[0.07]"
-          >
-            <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-                <span className="shrink-0 font-medium text-sky-300">顺序粘贴队列：</span>
-                {pasteStack.items.length === 0 ? (
-                  <span className="text-zinc-400">正在等待 {primary}+C 复制新内容入栈...</span>
-                ) : (
-                  pasteStack.items.map((st, idx) => (
-                    <span
-                      key={`${st.id}-${idx}`}
-                      className="flex shrink-0 items-center gap-1 rounded-md border border-sky-400/30 bg-black/35 px-1.5 py-0.5 text-zinc-200"
-                    >
-                      <span className="font-mono text-xs text-sky-300">#{idx + 1}</span>
-                      <span className="max-w-[110px] truncate">{st.preview}</span>
-                      <button
-                        onClick={async () => {
-                          const snap = await invoke<PasteStackSnapshot>(
-                            "remove_from_paste_stack",
-                            { index: idx }
-                          );
-                          setPasteStack(snap);
-                          onRefreshStatus?.();
-                        }}
-                        className="text-zinc-500 hover:text-red-300"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
-                    </span>
-                  ))
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {pasteStack.items.length > 0 && (
-                  <button
-                    onClick={handlePopStack}
-                    className="flinx-pressable flex items-center gap-1 rounded-md bg-sky-500/25 px-2 py-0.5 font-medium text-sky-200 hover:bg-sky-500/35"
-                  >
-                    <Play className="h-3 w-3" /> 出栈粘贴 ({stackKey})
-                  </button>
-                )}
-                <button
-                  onClick={async () => {
-                    const snap = await invoke<PasteStackSnapshot>("clear_paste_stack");
-                    setPasteStack(snap);
-                    setShowStackDrawer(false);
-                    onRefreshStatus?.();
-                  }}
-                  className="rounded-md px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+      <SlideDrawer
+        open={showStackDrawer && (pasteStack.items.length > 0 || pasteStack.recording)}
+        className="border-sky-500/25 bg-sky-500/[0.07]"
+      >
+        <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            <span className="shrink-0 font-medium text-sky-300">顺序粘贴队列：</span>
+            {pasteStack.items.length === 0 ? (
+              <span className="text-zinc-400">正在等待 {primary}+C 复制新内容入栈...</span>
+            ) : (
+              pasteStack.items.map((st, idx) => (
+                <span
+                  key={`${st.id}-${idx}`}
+                  className="flex shrink-0 items-center gap-1 rounded-md border border-sky-400/30 bg-black/35 px-1.5 py-0.5 text-zinc-200"
                 >
-                  清空
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                  <span className="font-mono text-xs text-sky-300">#{idx + 1}</span>
+                  <span className="max-w-[110px] truncate">{st.preview}</span>
+                  <button
+                    onClick={async () => {
+                      const snap = await invoke<PasteStackSnapshot>(
+                        "remove_from_paste_stack",
+                        { index: idx }
+                      );
+                      setPasteStack(snap);
+                      onRefreshStatus?.();
+                    }}
+                    className="text-zinc-500 hover:text-red-300"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {pasteStack.items.length > 0 && (
+              <button
+                onClick={handlePopStack}
+                className="flinx-pressable flex items-center gap-1 rounded-md bg-sky-500/25 px-2 py-0.5 font-medium text-sky-200 hover:bg-sky-500/35"
+              >
+                <Play className="h-3 w-3" /> 出栈粘贴 ({stackKey})
+              </button>
+            )}
+            <button
+              onClick={async () => {
+                const snap = await invoke<PasteStackSnapshot>("clear_paste_stack");
+                setPasteStack(snap);
+                setShowStackDrawer(false);
+                onRefreshStatus?.();
+              }}
+              className="rounded-md px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+      </SlideDrawer>
 
       {/* Tag Edit Inline Bar */}
-      <AnimatePresence>
+      <SlideDrawer open={Boolean(tagEditItem)} className="border-amber-500/25 bg-amber-500/10">
         {tagEditItem && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ type: "spring", bounce: 0, duration: 0.22 }}
-            className="overflow-hidden border-b border-amber-500/25 bg-amber-500/10"
-          >
-            <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 text-xs">
-              <Tag className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-              {QUICK_TAGS.map((qt) => (
-                <button
-                  key={qt}
-                  onClick={() => handleSetTag(tagEditItem, qt)}
-                  className="rounded-md bg-black/35 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/25"
-                >
-                  {qt}
-                </button>
-              ))}
-              <input
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && tagInput.trim()) {
-                    handleSetTag(tagEditItem, tagInput.trim());
-                  }
-                }}
-                placeholder="自定义标签名后 Enter..."
-                className="w-36 rounded border border-white/15 bg-black/40 px-2 py-0.5 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
-              />
-              {tagEditItem.tag && (
-                <button
-                  onClick={() => handleSetTag(tagEditItem, null)}
-                  className="rounded px-2 py-0.5 text-xs text-red-300 hover:bg-red-500/15"
-                >
-                  清除标签
-                </button>
-              )}
+          <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 text-xs">
+            <Tag className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            {QUICK_TAGS.map((qt) => (
               <button
-                onClick={() => setTagEditItem(null)}
-                className="ml-auto rounded px-2 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
+                key={qt}
+                onClick={() => handleSetTag(tagEditItem, qt)}
+                className="rounded-md bg-black/35 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/25"
               >
-                关闭
+                {qt}
               </button>
-            </div>
-          </motion.div>
+            ))}
+            <input
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && tagInput.trim()) {
+                  handleSetTag(tagEditItem, tagInput.trim());
+                }
+              }}
+              placeholder="自定义标签名后 Enter..."
+              className="w-36 rounded border border-white/15 bg-black/40 px-2 py-0.5 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+            />
+            {tagEditItem.tag && (
+              <button
+                onClick={() => handleSetTag(tagEditItem, null)}
+                className="rounded px-2 py-0.5 text-xs text-red-300 hover:bg-red-500/15"
+              >
+                清除标签
+              </button>
+            )}
+            <button
+              onClick={() => setTagEditItem(null)}
+              className="ml-auto rounded px-2 py-0.5 text-xs text-zinc-400 hover:bg-white/10"
+            >
+              关闭
+            </button>
+          </div>
         )}
-      </AnimatePresence>
+      </SlideDrawer>
 
       {/* Save-as-Snippet Inline Bar */}
-      <AnimatePresence>
-        {saveSnippetItem && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ type: "spring", bounce: 0, duration: 0.24 }}
-            className="overflow-hidden border-b border-amber-500/25 bg-amber-500/10"
+      <SlideDrawer open={Boolean(saveSnippetItem)} className="border-amber-500/25 bg-amber-500/10">
+        <div className="flex items-center gap-2 px-4 py-2 text-xs">
+          <BookmarkPlus className="h-4 w-4 shrink-0 text-amber-300" />
+          <input
+            value={snipTitle}
+            onChange={(e) => setSnipTitle(e.target.value)}
+            placeholder="片段标题"
+            className="flex-1 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+          />
+          <input
+            value={snipKeyword}
+            onChange={(e) => setSnipKeyword(e.target.value)}
+            placeholder="触发词（支持全局 ;展开）"
+            className="w-36 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+          />
+          <button
+            onClick={handleConfirmSaveSnippet}
+            className="flinx-pressable rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
           >
-            <div className="flex items-center gap-2 px-4 py-2 text-xs">
-              <BookmarkPlus className="h-4 w-4 shrink-0 text-amber-300" />
-              <input
-                value={snipTitle}
-                onChange={(e) => setSnipTitle(e.target.value)}
-                placeholder="片段标题"
-                className="flex-1 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
-              />
-              <input
-                value={snipKeyword}
-                onChange={(e) => setSnipKeyword(e.target.value)}
-                placeholder="触发词（支持全局 ;展开）"
-                className="w-36 rounded border border-white/15 bg-black/40 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
-              />
-              <button
-                onClick={handleConfirmSaveSnippet}
-                className="flinx-pressable rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
-              >
-                保存
-              </button>
-              <button
-                onClick={() => setSaveSnippetItem(null)}
-                className="flinx-pressable rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
-              >
-                取消
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {multi && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-white/10 px-4 py-1 text-xs text-zinc-300">
-          <Layers className="h-4 w-4 text-amber-400" />已选 {marked.length} 条
-          <select aria-label="合并分隔符" className="rounded-md bg-white/5 px-2" value={separator}
-            onChange={e => setSeparator(e.target.value)}>
-            <option value={"\n"}>换行</option>
-            <option value=" ">空格</option>
-            <option value=", ">逗号</option>
-            <option value="">直接拼接</option>
-          </select>
-          <button disabled={!first || !second} aria-pressed={comparing && !!second}
-            onClick={() => { setEditingContent(null); setComparing(v => !v); }}
-            className="ml-auto flex items-center gap-1 rounded-md bg-white/5 px-2 disabled:opacity-40 aria-pressed:bg-amber-500/20 aria-pressed:text-amber-300">
-            <FileDiff size={15} />文本对比
+            保存
           </button>
-          <button disabled={marked.length < 2} onClick={() => merge(false)}
-            className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 text-amber-200 disabled:opacity-40">
-            <Copy className="h-3.5 w-3.5" />合并复制
+          <button
+            onClick={() => setSaveSnippetItem(null)}
+            className="flinx-pressable rounded px-2 py-1 text-zinc-400 hover:bg-white/10"
+          >
+            取消
           </button>
-          <button disabled={marked.length < 2} onClick={() => merge(true)}
-            className="flex items-center gap-1 rounded-md bg-white/5 px-2 disabled:opacity-40">
-            <Play className="h-3.5 w-3.5" />合并粘贴
-          </button>
-          <button title="取消多选" onClick={cancelMulti} className="px-2"><X className="h-4 w-4" /></button>
         </div>
-      )}
+      </SlideDrawer>
+
       {/* Two-pane asymmetric 41/59 master-detail layout with Virtualized List */}
       <div className="flex min-h-0 flex-1">
         {/* Left Virtualized Master List */}
@@ -839,7 +731,6 @@ export default function ClipboardView({
               {visibleItems.map((item, localIdx) => {
                 const idx = startIdx + localIdx;
                 const active = idx === selectedIdx;
-                const order = marked.indexOf(item.id) + 1;
                 const KindIcon =
                   item.kind === "image"
                     ? ImageIcon
@@ -865,18 +756,8 @@ export default function ClipboardView({
                       height: `${ROW_HEIGHT - 4}px`,
                     }}
                     data-clip-row
-                    aria-pressed={multi ? !!order : undefined}
-                    disabled={multi && item.kind === "image"}
-                    title={item.kind !== "image" ? primary + "+单击多选" : undefined}
-                    onClick={e => {
-                      setSelectedIdx(idx);
-                      if (item.kind !== "image" && (e.ctrlKey || e.metaKey || e.shiftKey || multi)) {
-                        if (e.detail < 2) toggleMark(item.id);
-                      }
-                    }}
-                    onDoubleClick={e => {
-                      if (!multi && !e.ctrlKey && !e.metaKey && !e.shiftKey) handlePaste(item, false, true);
-                    }}
+                    onClick={() => setSelectedIdx(idx)}
+                    onDoubleClick={() => handlePaste(item, false, true)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setSelectedIdx(idx);
@@ -891,11 +772,11 @@ export default function ClipboardView({
                     {active && (
                       <span className="pointer-events-none absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-amber-300 to-orange-500" />
                     )}
-                    {order ? <span className="min-w-4 rounded bg-amber-400/20 text-center text-xs text-amber-300">{order}</span> : <KindIcon
+                    <KindIcon
                       className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
                         active ? "text-amber-300" : "text-zinc-500"
                       }`}
-                    />}
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 truncate text-sm text-zinc-200">
                         {colorSwatch && (
@@ -934,9 +815,7 @@ export default function ClipboardView({
 
         {/* Right Detail Inspector */}
         <div className={`${items.length ? "flex" : "hidden"} min-w-0 flex-1 flex-col bg-white/[0.012] p-3.5 overflow-y-auto`}>
-          {comparing && first && second ? (
-            <ClipboardDiff pair={[first, second]} masked={privacyMask} close={() => setComparing(false)} />
-          ) : !selected ? (
+          {!selected ? (
             <div className="flex h-full items-center justify-center text-xs text-zinc-600">
               选择左侧任意记录查看详情与快捷操作（支持右键菜单）
             </div>
@@ -964,18 +843,6 @@ export default function ClipboardView({
                   >
                     <Copy className="h-3 w-3" /> 粘贴
                   </button>
-                  {!isMac && selected.kind === "image" && (
-                    <button onClick={() => onRecognize(selected.id, "ocr")}
-                      className="flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/25">
-                      <ScanText size={14} />识别文字
-                    </button>
-                  )}
-                  {!isMac && selected.kind === "image" && (
-                    <button onClick={() => onRecognize(selected.id, "qr")} title="识别二维码"
-                      className="rounded-md bg-sky-500/15 px-2 text-sky-300 hover:bg-sky-500/25">
-                      <ScanQrCode size={16} />
-                    </button>
-                  )}
                   {selected.kind !== "image" && (
                     <>
                       <button
@@ -1143,57 +1010,8 @@ export default function ClipboardView({
                 </div>
               ) : (
                 <pre className="min-h-[120px] flex-1 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-white/8 bg-black/35 p-3 font-mono text-sm leading-relaxed text-zinc-200 select-text">
-                  {transformedOutput ??
-                    (showRedacted && redactPreview ? redactPreview.redacted : selected.content)}
+                  {showRedacted && redactPreview ? redactPreview.redacted : selected.content}
                 </pre>
-              )}
-
-              {/* Transformed output action */}
-              {transformedOutput !== null && (
-                <div className="flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
-                  <span>已应用格式转换</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => handleCopyCustom(transformedOutput, false)}
-                      className="rounded bg-amber-500/25 px-2 py-0.5 hover:bg-amber-500/35"
-                    >
-                      复制结果
-                    </button>
-                    <button onClick={() => handleCopyCustom(transformedOutput, false, true)}
-                      className="flex items-center gap-1 rounded bg-amber-500/25 px-2 hover:bg-amber-500/35">
-                      <Play className="h-3 w-3" />粘贴结果
-                    </button>
-                    <button
-                      onClick={() => setTransformedOutput(null)}
-                      className="rounded bg-white/10 px-2 py-0.5 text-zinc-300 hover:bg-white/15"
-                    >
-                      还原
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Quick Format Transforms */}
-              {selected.kind !== "image" && transforms.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  <button onClick={() => onTools(transformedOutput ?? selected.content)}
-                    className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 text-xs text-amber-200">
-                    <Sparkles size={13} />快捷动作
-                  </button>
-                  {transforms.map((t) => (
-                    <button
-                      key={t.action}
-                      onClick={() => handleTransform(t.action)}
-                      className={`rounded-md px-2 py-0.5 text-xs transition ${
-                        t.recommended
-                          ? "border border-amber-500/30 bg-amber-500/12 text-amber-200 hover:bg-amber-500/22"
-                          : "border border-white/8 bg-white/[0.03] text-zinc-400 hover:bg-white/8 hover:text-zinc-200"
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
               )}
             </div>
           )}
@@ -1212,81 +1030,31 @@ export default function ClipboardView({
             onClick={(e) => e.stopPropagation()}
             className="flinx-glass-popover fixed z-50 w-52 max-h-[min(320px,calc(100vh-24px))] overflow-y-auto rounded-xl p-1.5 text-sm"
           >
-            <button
-              onClick={() => {
-                const it = ctxMenu.item;
-                setCtxMenu(null);
-                handlePaste(it, false, true);
-              }}
-              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100"
-            >
-              <Copy className="h-3.5 w-3.5" /> 原样粘贴
-            </button>
-            {ctxMenu.item.kind !== "image" && (
-              <>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    handlePaste(it, true, true);
-                  }}
-                  className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" /> AI 脱敏粘贴
-                </button>
-                <button
-                  onClick={() => {
-                    const it = ctxMenu.item;
-                    setCtxMenu(null);
-                    openSaveAsSnippet(it);
-                  }}
-                  className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-                >
-                  <BookmarkPlus className="h-3.5 w-3.5" /> 存为快捷片段
-                </button>
-              </>
-            )}
-            <button
-              onClick={() => {
-                const it = ctxMenu.item;
-                setCtxMenu(null);
-                handlePushToStack(it);
-              }}
-              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-300 hover:bg-sky-500/20"
-            >
-              <Layers className="h-3.5 w-3.5" /> 加入顺序粘贴栈
-            </button>
-            <button
-              onClick={() => {
-                const it = ctxMenu.item;
-                setCtxMenu(null);
-                setTagEditItem(it);
-                setTagInput(it.tag ?? "");
-              }}
-              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-            >
-              <Tag className="h-3.5 w-3.5" /> 设置 / 修改标签
-            </button>
-            <button
-              onClick={() => {
-                const it = ctxMenu.item;
-                setCtxMenu(null);
-                handleTogglePin(it);
-              }}
-              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-zinc-200 hover:bg-white/10"
-            >
-              <Pin className="h-3.5 w-3.5" /> {ctxMenu.item.pinned ? "取消置顶" : "置顶"}
-            </button>
-            <button
-              onClick={() => {
-                const it = ctxMenu.item;
-                setCtxMenu(null);
-                handleDelete(it);
-              }}
-              className="flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-300 hover:bg-red-500/20"
-            >
-              <Trash2 className="h-3.5 w-3.5" /> 删除
-            </button>
+            {[
+              { icon: Copy, label: "原样粘贴", cls: "text-zinc-200 hover:bg-amber-500/20 hover:text-amber-100", run: (it: ClipboardItem) => handlePaste(it, false, true) },
+              ...(ctxMenu.item.kind !== "image"
+                ? [
+                    { icon: ShieldCheck, label: "AI 脱敏粘贴", cls: "text-emerald-300 hover:bg-emerald-500/20", run: (it: ClipboardItem) => handlePaste(it, true, true) },
+                    { icon: BookmarkPlus, label: "存为快捷片段", cls: "text-zinc-200 hover:bg-white/10", run: openSaveAsSnippet },
+                  ]
+                : []),
+              { icon: Layers, label: "加入顺序粘贴栈", cls: "text-sky-300 hover:bg-sky-500/20", run: handlePushToStack },
+              { icon: Tag, label: "设置 / 修改标签", cls: "text-zinc-200 hover:bg-white/10", run: (it: ClipboardItem) => { setTagEditItem(it); setTagInput(it.tag ?? ""); } },
+              { icon: Pin, label: ctxMenu.item.pinned ? "取消置顶" : "置顶", cls: "text-zinc-200 hover:bg-white/10", run: handleTogglePin },
+              { icon: Trash2, label: "删除", cls: "text-red-300 hover:bg-red-500/20", run: handleDelete },
+            ].map(({ icon: Icon, label, cls, run }) => (
+              <button
+                key={label}
+                onClick={() => {
+                  const it = ctxMenu.item;
+                  setCtxMenu(null);
+                  run(it);
+                }}
+                className={`flinx-pressable flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${cls}`}
+              >
+                <Icon className="h-3.5 w-3.5" /> {label}
+              </button>
+            ))}
           </motion.div>
         )}
       </AnimatePresence>

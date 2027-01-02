@@ -1,16 +1,13 @@
 import type {
   LauncherSearchResult,
-  PortInfo,
   QuickUtilityResult,
 } from "../../types/flinx";
-import { type Tool, toolLabels, webAddress } from "../textCommands";
-import { BUILTIN_COMMANDS, TEXT_ACTIONS, type UnifiedItem } from "./types";
+import { webAddress } from "../clipboardHelpers";
+import { BUILTIN_COMMANDS, type UnifiedItem } from "./types";
 
 export interface BuildLauncherItemsInput {
   data: LauncherSearchResult | null;
   query: string;
-  showAllPorts: boolean;
-  manualPorts: PortInfo[];
   lastGenerated: QuickUtilityResult | null;
   isMac: boolean;
 }
@@ -18,8 +15,6 @@ export interface BuildLauncherItemsInput {
 export function buildLauncherItems({
   data,
   query,
-  showAllPorts,
-  manualPorts,
   lastGenerated,
   isMac,
 }: BuildLauncherItemsInput): UnifiedItem[] {
@@ -46,15 +41,6 @@ export function buildLauncherItems({
         data: hit,
       });
     }
-    if (data.timer_spec) {
-      list.push({
-        kind: "timer",
-        id: `timer-${data.timer_spec.seconds}-${data.timer_spec.label}`,
-        section: "番茄钟与倒计时",
-        score: 9700,
-        data: data.timer_spec,
-      });
-    }
 
     if (data.web_match) {
       list.push({
@@ -75,31 +61,6 @@ export function buildLauncherItems({
         section: "即时计算与智能换算",
         score: 9000 - i,
         data: data.utilities[i],
-      });
-    }
-
-    const activePorts =
-      data.ports.length > 0 ? data.ports : showAllPorts ? manualPorts : [];
-    for (const p of activePorts.slice(0, 15)) {
-      list.push({
-        kind: "port",
-        id: `port-${p.protocol}-${p.port}-${p.pid}`,
-        section: "本地监听端口",
-        score: 8000,
-        data: p,
-      });
-    }
-
-    for (const proc of data.processes ?? []) {
-      list.push({
-        kind: "process",
-        id: `proc-${proc.pid}`,
-        section:
-          q === "ps" || q === "proc" || q === "kill"
-            ? "进程内存排行 (按占用降序)"
-            : "匹配进程",
-        score: 7900 + (proc.score ?? 0),
-        data: proc,
       });
     }
 
@@ -190,10 +151,7 @@ export function buildLauncherItems({
       for (const sc of data.scripts ?? []) {
         ranked.push({
           kind: "script",
-          id:
-            sc.source === "plugin"
-              ? `plugin-${sc.plugin_id ?? sc.title}`
-              : `script-${sc.id}`,
+          id: `script-${sc.id}`,
           section: "最佳匹配",
           score: sc.score ?? 0,
           data: sc,
@@ -232,11 +190,8 @@ export function buildLauncherItems({
       for (const sc of data.scripts ?? []) {
         list.push({
           kind: "script",
-          id:
-            sc.source === "plugin"
-              ? `plugin-${sc.plugin_id ?? sc.title}`
-              : `script-${sc.id}`,
-          section: sc.source === "plugin" ? "本地插件" : "自定义脚本",
+          id: `script-${sc.id}`,
+          section: "自定义脚本",
           score: sc.score ?? 0,
           data: sc,
         });
@@ -257,12 +212,6 @@ export function buildLauncherItems({
     (isMac
       ? q.startsWith("/") || q.startsWith("~/")
       : q === "w" || q.startsWith("w ")) ||
-    q === "ps" ||
-    q.startsWith("ps ") ||
-    q === "proc" ||
-    q.startsWith("proc ") ||
-    q === "kill" ||
-    q.startsWith("kill ") ||
     q === "bm" ||
     q.startsWith("bm ") ||
     q === "p" ||
@@ -278,81 +227,9 @@ export function buildLauncherItems({
       const haystack = (title + " " + keywords).toLowerCase();
       return words.every((word) => haystack.includes(word));
     };
-    if (q.length >= 2) {
-      const actions: UnifiedItem[] = [];
-      for (const [transform, title, keywords] of TEXT_ACTIONS) {
-        if (!matches(title, keywords + " 剪贴板 转换 clip")) continue;
-        actions.push({
-          kind: "builtin",
-          id: "transform-" + transform,
-          section: "剪贴板动作",
-          score: 100,
-          data: {
-            id: transform,
-            transform,
-            title,
-            keywords,
-            subtitle: "当前剪贴板文本",
-            icon: "transform",
-          },
-        });
-      }
-      const explicit = [
-        "json",
-        "base64",
-        "b64",
-        "url",
-        "sha256",
-        "trim",
-        "clip",
-        "剪贴板",
-        "转换",
-        "去重",
-        "空行",
-        "uniq",
-        "dedup",
-      ];
-      if (
-        words.some((word) => explicit.includes(word)) ||
-        actions.some(
-          (item) =>
-            item.kind === "builtin" && item.data.title.toLowerCase() === q
-        )
-      ) {
-        list.unshift(...actions);
-      } else {
-        list.push(...actions);
-      }
-    }
     const address = data?.files.some((file) => file.name.toLowerCase() === q)
       ? null
       : webAddress(query);
-    const commands: [Tool, string[]][] = [
-      ["sql", ["sql", "格式化sql", "sql格式化"]],
-      ["regex", ["regex", "regexp", "正则", "正则测试"]],
-      ["validate", ["json校验", "json验证", "jsoncheck", "校验json"]],
-      ["generate", ["qr", "qrcode", "二维码", "生成二维码"]],
-    ];
-    for (const [tool, aliases] of commands) {
-      if (!aliases.includes(q.replace(/\s+/g, "")) && !(address && tool === "generate")) {
-        continue;
-      }
-      list.unshift({
-        kind: "builtin",
-        id: "tool-" + tool,
-        section: "快捷动作",
-        score: 110,
-        data: {
-          id: tool,
-          title: toolLabels[tool],
-          tool,
-          url: address ?? undefined,
-          subtitle: address ?? "文本工具",
-          keywords: "",
-          icon: "transform",
-        },
-      });
-    }
     if (address) {
       list.unshift({
         kind: "builtin",
@@ -365,7 +242,7 @@ export function buildLauncherItems({
           url: address,
           subtitle: address,
           keywords: "",
-          icon: "transform",
+          icon: "open_link",
         },
       });
     }

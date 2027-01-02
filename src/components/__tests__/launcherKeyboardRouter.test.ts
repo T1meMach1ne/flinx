@@ -19,17 +19,15 @@ const sampleDirItem: UnifiedItem = {
   },
 };
 
-const sampleProcessItem: UnifiedItem = {
-  kind: "process",
-  id: "proc-42",
-  section: "匹配进程",
+const sampleAppItem: UnifiedItem = {
+  kind: "app",
+  id: "app-node",
+  section: "最佳匹配",
   score: 100,
   data: {
-    pid: 42,
-    name: "node.exe",
-    memory_mb: 128,
-    exe_path: "C:\\Program Files\\nodejs\\node.exe",
-    cmd_preview: "node index.js",
+    name: "Node.js",
+    path: "C:\\Program Files\\nodejs\\node.exe",
+    category: "app",
   },
 };
 
@@ -51,9 +49,7 @@ function makeCtx(
   return {
     isMac: false,
     hasOpenDialog: false,
-    scriptFilterOpen: false,
     formOpen: false,
-    cheatsheetActive: false,
     menuOpen: false,
     menuActionCount: 0,
     menuActiveIdx: 0,
@@ -67,18 +63,11 @@ function makeCtx(
 }
 
 describe("resolveLauncherKeyIntent", () => {
-  it("blocks underlying list keys when modal dialog, script filter, or cheatsheet is active", () => {
+  it("blocks underlying list keys when modal dialog is active", () => {
     const enter = makeEvent({ key: "Enter" });
-    const down = makeEvent({ key: "ArrowDown" });
 
     expect(
       resolveLauncherKeyIntent(enter, makeCtx({ hasOpenDialog: true }))
-    ).toEqual({ type: "noop" });
-    expect(
-      resolveLauncherKeyIntent(down, makeCtx({ scriptFilterOpen: true }))
-    ).toEqual({ type: "noop" });
-    expect(
-      resolveLauncherKeyIntent(enter, makeCtx({ cheatsheetActive: true }))
     ).toEqual({ type: "noop" });
   });
 
@@ -165,7 +154,7 @@ describe("resolveLauncherKeyIntent", () => {
     expect(
       resolveLauncherKeyIntent(
         makeEvent({ key: "C", ctrlKey: true, shiftKey: true }),
-        makeCtx({ activeItem: sampleProcessItem })
+        makeCtx({ activeItem: sampleAppItem })
       )
     ).toEqual({
       type: "copy_path",

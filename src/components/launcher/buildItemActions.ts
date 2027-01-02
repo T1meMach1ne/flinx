@@ -8,25 +8,19 @@ import {
   Edit3,
   ExternalLink,
   Eye,
-  FileCode2,
   Folder,
   FolderInput,
   FolderOpen,
-  Hash,
   Maximize2,
   Pin,
-  ScanQrCode,
-  ScanText,
   Send,
   Shield,
-  Skull,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { directoryQuery, isMac, primary } from "../../platform";
 import type { ScriptCommand, Snippet } from "../../types/flinx";
-import type { FileAction } from "../QuickActions";
 import type { ContextAction, UnifiedItem } from "./types";
 
 export interface BuildItemActionsDeps {
@@ -37,12 +31,10 @@ export interface BuildItemActionsDeps {
   jumpPathToDialog: (path: string) => void | Promise<void>;
   onNotify: (msg: string) => void;
   onSetQuery: (q: string) => void;
-  onFileAction: (path: string, mode: FileAction) => void;
   fetchLauncher: () => void | Promise<void>;
   onTogglePreview: () => void;
   onEditSnippet: (snippet: Snippet) => void;
   onEditScript: (script: ScriptCommand) => void;
-  onRequestKill: (target: { name: string; pid: number; port?: number }) => void;
 }
 
 function buildAllItemActions(
@@ -57,16 +49,31 @@ function buildAllItemActions(
     jumpPathToDialog,
     onNotify,
     onSetQuery,
-    onFileAction,
     fetchLauncher,
     onTogglePreview,
     onEditSnippet,
     onEditScript,
-    onRequestKill,
   } = deps;
 
   switch (item.kind) {
-    case "window":
+    case "window": {
+      const winAction = (
+        id: string,
+        label: string,
+        icon: ContextAction["icon"],
+        action: string,
+        danger = false,
+        refresh = false
+      ): ContextAction => ({
+        id,
+        label,
+        icon,
+        danger,
+        run: async () => {
+          onNotify(await invoke<string>("run_window_action", { hwnd: item.data.hwnd, action }));
+          if (refresh) fetchLauncher();
+        },
+      });
       return [
         {
           id: "activate",
@@ -82,76 +89,13 @@ function buildAllItemActions(
           icon: Pin,
           run: () => executeItem(item, true),
         },
-        {
-          id: "left",
-          label: "贴靠左半屏",
-          icon: Columns2,
-          run: async () => {
-            const msg = await invoke<string>("run_window_action", {
-              hwnd: item.data.hwnd,
-              action: "left",
-            });
-            onNotify(msg);
-          },
-        },
-        {
-          id: "right",
-          label: "贴靠右半屏",
-          icon: Columns2,
-          run: async () => {
-            const msg = await invoke<string>("run_window_action", {
-              hwnd: item.data.hwnd,
-              action: "right",
-            });
-            onNotify(msg);
-          },
-        },
-        {
-          id: "center",
-          label: "居中 80% 尺寸",
-          icon: Maximize2,
-          run: async () => {
-            const msg = await invoke<string>("run_window_action", {
-              hwnd: item.data.hwnd,
-              action: "center",
-            });
-            onNotify(msg);
-          },
-        },
-        {
-          id: "maximize",
-          label: "最大化窗口",
-          icon: Maximize2,
-          run: async () => {
-            const msg = await invoke<string>("run_window_action", {
-              hwnd: item.data.hwnd,
-              action: "maximize",
-            });
-            onNotify(msg);
-          },
-        },
-        {
-          id: "close",
-          label: "关闭窗口",
-          danger: true,
-          icon: X,
-          run: async () => {
-            const msg = await invoke<string>("run_window_action", {
-              hwnd: item.data.hwnd,
-              action: "close",
-            });
-            onNotify(msg);
-            fetchLauncher();
-          },
-        },
-        {
-          id: "kill",
-          label: `强制结束进程 (${item.data.process_name})`,
-          danger: true,
-          icon: Skull,
-          run: () => onRequestKill({ name: item.data.process_name, pid: item.data.pid }),
-        },
+        winAction("left", "贴靠左半屏", Columns2, "left"),
+        winAction("right", "贴靠右半屏", Columns2, "right"),
+        winAction("center", "居中 80% 尺寸", Maximize2, "center"),
+        winAction("maximize", "最大化窗口", Maximize2, "maximize"),
+        winAction("close", "关闭窗口", X, "close", true, true),
       ];
+    }
 
     case "file": {
       const actions: ContextAction[] = [
@@ -176,27 +120,7 @@ function buildAllItemActions(
           run: () => jumpPathToDialog(item.data.path),
         },
       ];
-      const { name, path, parent, is_dir } = item.data;
-      if (!is_dir && !isMac && /\.(png|jpe?g|webp|bmp)$/i.test(name)) {
-        actions.splice(
-          1,
-          0,
-          { id: "ocr", label: "识别图片文字", icon: ScanText, run: () => onFileAction(path, "ocr") },
-          { id: "qr", label: "识别二维码", icon: ScanQrCode, run: () => onFileAction(path, "qr") }
-        );
-      } else if (
-        !is_dir &&
-        /\.(txt|md|log|json|jsonl|csv|tsv|xml|ya?ml|toml|ini|properties|sql|html?|css|[jt]sx?|vue|rs|java|py|go|sh|ps1|c|cpp|h|cs|env)$/i.test(
-          name
-        )
-      ) {
-        actions.splice(1, 0, {
-          id: "text",
-          label: "文本快捷动作",
-          icon: FileCode2,
-          run: () => onFileAction(path, "text"),
-        });
-      }
+      const { name, parent } = item.data;
       if (item.data.is_dir) {
         actions.push({
           id: "drill",
@@ -249,14 +173,6 @@ function buildAllItemActions(
         { id: "copy_name", label: "复制名称", icon: Copy, run: () => copyValue(name, "名称") },
         { id: "copy_parent", label: "复制父目录路径", icon: Folder, run: () => copyValue(parent, "父目录") }
       );
-      if (!is_dir) {
-        actions.push({
-          id: "sha256",
-          label: "计算 SHA-256",
-          icon: Hash,
-          run: () => onFileAction(path, "sha256"),
-        });
-      }
       return actions;
     }
 
@@ -442,36 +358,6 @@ function buildAllItemActions(
       ];
 
     case "script":
-      if (item.data.source === "plugin") {
-        return [
-          {
-            id: "run_script",
-            label: "立即运行插件",
-            shortcut: "Enter",
-            icon: Terminal,
-            run: () => executeItem(item, false),
-          },
-          {
-            id: "open_plugins_dir",
-            label: "打开插件目录",
-            icon: FolderOpen,
-            run: async () => {
-              try {
-                const dir = await invoke<string>("open_plugins_dir");
-                onNotify(`已打开插件目录：${dir}`);
-              } catch (e) {
-                onNotify(`打开插件目录失败: ${String(e)}`);
-              }
-            },
-          },
-          {
-            id: "copy_script",
-            label: "复制脚本内容",
-            icon: Copy,
-            run: () => copyValue(item.data.script, "插件脚本"),
-          },
-        ];
-      }
       return [
         {
           id: "run_script",
@@ -541,69 +427,6 @@ function buildAllItemActions(
           run: () => copyValue(`${item.data.path}:${item.data.line_number}`, "路径与行号"),
         },
       ];
-
-    case "port":
-      return [
-        {
-          id: "kill",
-          label: `结束进程 ${item.data.process_name}`,
-          shortcut: "Enter",
-          danger: true,
-          icon: Skull,
-          run: () => executeItem(item, false),
-        },
-        {
-          id: "copy_pid",
-          label: `复制 PID (${item.data.pid})`,
-          shortcut: "Shift+Enter",
-          icon: Copy,
-          run: () => copyValue(String(item.data.pid), "PID"),
-        },
-        {
-          id: "copy_port",
-          label: `复制端口号 (${item.data.port})`,
-          icon: Copy,
-          run: () => copyValue(String(item.data.port), "端口"),
-        },
-      ];
-
-    case "process": {
-      const actions: ContextAction[] = [
-        {
-          id: "kill",
-          label: `结束进程 ${item.data.name}`,
-          shortcut: "Enter",
-          danger: true,
-          icon: Skull,
-          run: () => executeItem(item, false),
-        },
-      ];
-      if (item.data.exe_path) {
-        actions.push(
-          {
-            id: "reveal",
-            label: "打开程序所在文件夹",
-            shortcut: "Shift+Enter",
-            icon: FolderOpen,
-            run: () => executeItem(item, true),
-          },
-          {
-            id: "copy_exe",
-            label: "复制可执行路径",
-            shortcut: `${primary}+Shift+C`,
-            icon: Copy,
-            run: () => copyValue(item.data.exe_path!, "路径"),
-          }
-        );
-      }
-      actions.push({
-        id: "copy_pid",
-        label: `复制 PID (${item.data.pid})`,
-        icon: Copy,
-        run: () => copyValue(String(item.data.pid), "PID"),
-      });
-      return actions;
-    }
 
     case "utility":
       return [

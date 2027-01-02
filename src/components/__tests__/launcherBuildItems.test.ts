@@ -14,16 +14,13 @@ function emptySearchResult(): LauncherSearchResult {
     system_commands: [],
     snippets: [],
     scripts: [],
-    ports: [],
-    processes: [],
     grep_matches: [],
     web_match: null,
-    timer_spec: null,
   };
 }
 
 describe("buildLauncherItems", () => {
-  it("groups idle results by source and distinguishes local plugins from user scripts", () => {
+  it("groups idle custom scripts under 自定义脚本", () => {
     const data = emptySearchResult();
     data.scripts = [
       {
@@ -36,57 +33,26 @@ describe("buildLauncherItems", () => {
         mode: "text",
         created_at: 0,
         updated_at: 0,
-        source: "db",
-      },
-      {
-        id: -1,
-        title: "Hello Flinx",
-        keyword: "hello",
-        shell: "powershell",
-        script: "echo hi",
-        working_dir: "",
-        mode: "script_filter",
-        created_at: 0,
-        updated_at: 0,
-        source: "plugin",
-        plugin_id: "hello-flinx",
       },
     ];
 
     const items = buildLauncherItems({
       data,
       query: "",
-      showAllPorts: false,
-      manualPorts: [],
       lastGenerated: null,
       isMac: false,
     });
 
     const userScript = items.find((i) => i.id === "script-1");
-    const pluginItem = items.find((i) => i.id === "plugin-hello-flinx");
     expect(userScript?.section).toBe("自定义脚本");
-    expect(pluginItem?.section).toBe("本地插件");
   });
 
-  it("prioritizes explicit text transforms and suppresses web search fallback on specialized prefixes", () => {
+  it("suppresses web search fallback and builtins on specialized prefixes", () => {
     const data = emptySearchResult();
-
-    const transformItems = buildLauncherItems({
-      data,
-      query: "json 压缩",
-      showAllPorts: false,
-      manualPorts: [],
-      lastGenerated: null,
-      isMac: false,
-    });
-    expect(transformItems[0]?.kind).toBe("builtin");
-    expect(transformItems[0]?.id).toContain("transform-");
 
     const grepItems = buildLauncherItems({
       data,
       query: "grep buildLauncherItems",
-      showAllPorts: false,
-      manualPorts: [],
       lastGenerated: null,
       isMac: false,
     });
@@ -94,17 +60,14 @@ describe("buildLauncherItems", () => {
     expect(grepItems.some((i) => i.kind === "builtin")).toBe(false);
   });
 
-  it("places direct URL open and QR actions at the top when query is a web address", () => {
+  it("places direct URL open action at the top when query is a web address", () => {
     const items = buildLauncherItems({
       data: emptySearchResult(),
       query: "https://example.com",
-      showAllPorts: false,
-      manualPorts: [],
       lastGenerated: null,
       isMac: false,
     });
 
     expect(items[0]?.id).toBe("open-link");
-    expect(items[1]?.id).toBe("tool-generate");
   });
 });

@@ -11,9 +11,6 @@ export interface ShortcutConfig {
   clipboard: string;
   quick_switch: string;
   paste_stack: string;
-  selection: string;
-  ocr: string;
-  qr: string;
 }
 
 export interface WebSearchEngine {
@@ -27,12 +24,6 @@ export interface WebSearchMatch {
   keyword: string;
   query: string;
   url: string;
-}
-
-export interface ActiveTimerState {
-  id: number;
-  label: string;
-  ends_at_ms: number;
 }
 
 export interface PasteStackItem {
@@ -64,42 +55,16 @@ export interface AppStatus {
   theme?: "dark" | "light" | "system";
   privacy_mask?: boolean;
   panel_opacity?: number;
-  text_expander_enabled?: boolean;
   shortcuts?: ShortcutConfig;
   paste_stack_count?: number;
   paste_stack_recording?: boolean;
-  active_timer?: ActiveTimerState | null;
   active_file_dialog?: boolean;
-  webdav_last_sync_status?: string | null;
 }
 
 export interface CustomRedactRule {
   name: string;
   pattern: string;
   replacement: string;
-}
-
-export interface WebDavConfig {
-  url: string;
-  username: string;
-  password: string;
-  passphrase: string;
-  auto_sync: boolean;
-  last_sync_at?: number | null;
-  last_sync_status?: string | null;
-}
-
-export interface SyncImportSummary {
-  settings_restored: number;
-  snippets_merged: number;
-  scripts_merged: number;
-  pinned_merged: number;
-}
-
-export interface WebDavPullResponse {
-  summary: SyncImportSummary;
-  encrypted: boolean;
-  remote_exported_at: number;
 }
 
 export interface UpdateAssetInfo {
@@ -148,9 +113,6 @@ export interface FlinxSettings {
   theme: "dark" | "light" | "system";
   privacy_mask: boolean;
   web_search_engines: WebSearchEngine[];
-  webdav: WebDavConfig;
-  text_expander_enabled: boolean;
-  text_expander_prefix: string;
   panel_opacity: number;
   auto_check_updates: boolean;
   update_mirror: string;
@@ -182,51 +144,10 @@ export interface RedactResult {
   matched_rules: string[];
 }
 
-export type TransformAction =
-  | "json_pretty"
-  | "json_minify"
-  | "base64_encode"
-  | "base64_decode"
-  | "url_encode"
-  | "url_decode"
-  | "timestamp_to_date"
-  | "date_to_timestamp"
-  | "trim_lines"
-  | "unique_lines"
-  | "remove_blank_lines"
-  | "uppercase"
-  | "lowercase"
-  | "sha256";
-
-export interface TransformOption {
-  action: TransformAction;
-  label: string;
-  recommended: boolean;
-}
-
 export interface QuickUtilityResult {
   label: string;
   value: string;
   subtitle?: string | null;
-}
-
-export interface PortInfo {
-  port: number;
-  protocol: string;
-  local_addr: string;
-  pid: number;
-  process_name: string;
-  memory_mb: number;
-}
-
-export interface ProcessEntry {
-  pid: number;
-  name: string;
-  memory_mb: number;
-  exe_path?: string | null;
-  cmd_preview?: string | null;
-  score?: number;
-  matched_indices?: number[];
 }
 
 export interface FilePreview {
@@ -304,12 +225,6 @@ export interface SystemCommandEntry {
   matched_indices?: number[];
 }
 
-export interface ParsedTimerSpec {
-  seconds: number;
-  label: string;
-  display: string;
-}
-
 export interface FileEntry {
   name: string;
   path: string;
@@ -342,14 +257,6 @@ export interface Snippet {
   matched_indices?: number[];
 }
 
-export interface UpsertSnippetInput {
-  id: number | null;
-  title: string;
-  keyword: string | null;
-  body: string;
-  category: string;
-}
-
 export interface ScriptCommand {
   id: number;
   title: string;
@@ -357,51 +264,13 @@ export interface ScriptCommand {
   shell: string;
   script: string;
   working_dir: string | null;
-  mode?: "text" | "script_filter" | string;
+  mode?: string;
   created_at: number;
   updated_at: number;
   score?: number;
   matched_indices?: number[];
   args?: string | null;
   rendered_preview?: string | null;
-  source?: "db" | "plugin" | string;
-  plugin_id?: string | null;
-  live_query?: boolean;
-}
-
-export interface LocalPlugin {
-  id: string;
-  title: string;
-  keyword: string;
-  description?: string | null;
-  shell: string;
-  mode: "script_filter" | "text" | string;
-  plugin_dir: string;
-  resolved_script: string;
-  resolved_working_dir?: string | null;
-  live_query: boolean;
-}
-
-export type PluginLoadErrorKind =
-  | "missing_manifest"
-  | "read_manifest_failed"
-  | "invalid_json"
-  | "missing_required_fields"
-  | "duplicate_id"
-  | "invalid_entry_path"
-  | "path_traversal"
-  | "empty_script";
-
-export interface PluginLoadError {
-  dir_name: string;
-  plugin_dir: string;
-  kind: PluginLoadErrorKind | string;
-  message: string;
-}
-
-export interface LocalPluginsScanResult {
-  plugins: LocalPlugin[];
-  errors: PluginLoadError[];
 }
 
 export interface ScriptPreset {
@@ -410,25 +279,7 @@ export interface ScriptPreset {
   shell: string;
   script: string;
   description: string;
-  mode?: "text" | "script_filter" | string;
-}
-
-export interface ScriptFilterItem {
-  id: string;
-  title: string;
-  subtitle: string;
-  arg: string;
-  action: "copy" | "paste" | "open_url" | "open_path" | string;
-  badge?: string | null;
-  secondary_action?: "copy" | "paste" | "open_url" | "open_path" | string | null;
-  secondary_arg?: string | null;
-  secondary_label?: string | null;
-}
-
-export interface ScriptFilterResult {
-  items: ScriptFilterItem[];
-  duration_ms: number;
-  stderr: string;
+  mode?: string;
 }
 
 export interface ScriptRunResult {
@@ -440,8 +291,6 @@ export interface ScriptRunResult {
 
 export interface LauncherSearchResult {
   utilities: QuickUtilityResult[];
-  ports: PortInfo[];
-  processes?: ProcessEntry[];
   snippets: Snippet[];
   scripts?: ScriptCommand[];
   apps: AppEntry[];
@@ -450,7 +299,6 @@ export interface LauncherSearchResult {
   bookmarks?: BookmarkEntry[];
   windows?: WindowEntry[];
   system_commands?: SystemCommandEntry[];
-  timer_spec?: ParsedTimerSpec | null;
   files: FileEntry[];
   grep_matches?: GrepMatch[];
   web_match?: WebSearchMatch | null;

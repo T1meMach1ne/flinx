@@ -2,6 +2,18 @@
 
 // ---- Module C: Launcher, Windows Integration, IDE/Bookmarks, Timers & Scripts ----
 
+pub(crate) fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+pub(crate) fn record_launch_best_effort(state: &AppState, key: &str, query: Option<&str>) {
+    if let Ok(db) = state.db.lock() {
+        let _ = db.record_launch(key, query);
+    }
+}
+
 #[tauri::command]
 pub(crate) fn generate_uuid() -> QuickUtilityResult {
     generate_uuid_v4()
@@ -25,9 +37,7 @@ pub(crate) fn get_local_ip() -> QuickUtilityResult {
 #[tauri::command]
 pub(crate) fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     launch_path(&url).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
@@ -40,99 +50,24 @@ pub(crate) fn open_ide_workspace(
     ide_label: Option<String>,
     query: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("ide:{ide}:{path}"), query.as_deref());
-    }
+    record_launch_best_effort(&state, &format!("ide:{ide}:{path}"), query.as_deref());
     open_ide_project(&path, &ide, ide_label.as_deref()).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn run_window_action(app: AppHandle, hwnd: isize, action: String) -> Result<String, String> {
     if action != "topmost" && action != "close" {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
+        hide_main_window(&app);
     }
     perform_window_action(hwnd, &action).map_err(|e| e.to_string())
 }
 
-pub(crate) fn start_timer_internal(app: &AppHandle, seconds: u64, label: String) -> ActiveTimerState {
-    let state = app.state::<AppState>();
-    let seq = state.timer_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let ends_at_ms = Utc::now().timestamp_millis() + (seconds as i64 * 1000);
-    let timer_state = ActiveTimerState {
-        id: seq,
-        label: label.clone(),
-        ends_at_ms,
-    };
-    if let Ok(mut g) = state.active_timer.lock() {
-        *g = Some(timer_state.clone());
-    }
-    let _ = app.emit("flinx://timer-updated", &Some(timer_state.clone()));
-
-    let app_clone = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(seconds));
-        let st = app_clone.state::<AppState>();
-        if st.timer_seq.load(Ordering::SeqCst) != seq {
-            return; // cancelled or replaced
-        }
-        if let Ok(mut g) = st.active_timer.lock() {
-            *g = None;
-        }
-        let _ = app_clone.emit("flinx://timer-updated", &Option::<ActiveTimerState>::None);
-        #[cfg(target_os = "macos")]
-        {
-            show_main_window(&app_clone, None);
-            let _ = app_clone.emit("flinx://notice", format!("「{label}」时间到！"));
-        }
-        #[cfg(not(target_os = "macos"))]
-        show_windows_notification("Flinx 倒计时结束", &format!("「{label}」时间到！"));
-    });
-
-    timer_state
-}
-
-#[tauri::command]
-pub(crate) fn start_countdown_timer(
-    app: AppHandle,
-    seconds: u64,
-    label: String,
-) -> Result<ActiveTimerState, String> {
-    if seconds == 0 || seconds > 86_400 {
-        return Err("倒计时必须在 1 秒到 24 小时之间".to_string());
-    }
-    Ok(start_timer_internal(&app, seconds, label))
-}
-
-#[tauri::command]
-pub(crate) fn cancel_countdown_timer(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.timer_seq.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut g) = state.active_timer.lock() {
-        *g = None;
-    }
-    let _ = app.emit("flinx://timer-updated", &Option::<ActiveTimerState>::None);
-    Ok(())
-}
-
 #[tauri::command]
 pub(crate) fn run_system_command(app: AppHandle, cmd_id: String) -> Result<String, String> {
-    if cmd_id == "pomodoro_25" {
-        start_timer_internal(&app, 25 * 60, "番茄钟专注 (25m)".to_string());
-        return Ok("已启动 25 分钟番茄钟，到期将弹出系统提醒".to_string());
-    }
-    if cmd_id == "timer_5" {
-        start_timer_internal(&app, 5 * 60, "短暂休息 (5m)".to_string());
-        return Ok("已启动 5 分钟休息倒计时".to_string());
-    }
     if matches!(cmd_id.as_str(), "lock" | "screen_off") {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
+        hide_main_window(&app);
     }
     execute_system_command(&cmd_id).map_err(|e| e.to_string())
 }
@@ -150,9 +85,7 @@ pub(crate) fn jump_to_file_dialog(
         .filter(|&h| is_file_dialog_hwnd(h))
         .ok_or_else(|| "当前没有活动的系统「打开/保存」文件对话框，请先在目标软件中打开文件选择框".to_string())?;
 
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     jump_file_dialog_to_path(dialog_hwnd, &path).map_err(|e| e.to_string())
 }
 
@@ -221,31 +154,7 @@ pub(crate) fn launcher_query(
         .map(is_file_dialog_hwnd)
         .unwrap_or(false);
 
-    // 1. Dedicated Process Manager mode: `ps`, `ps <query>`, `proc <query>`, `kill <query>`
-    if lower == "ps"
-        || lower == "proc"
-        || lower == "kill"
-        || lower.starts_with("ps ")
-        || lower.starts_with("proc ")
-        || lower.starts_with("kill ")
-    {
-        let pq = lower
-            .strip_prefix("proc")
-            .or_else(|| lower.strip_prefix("kill"))
-            .or_else(|| lower.strip_prefix("ps"))
-            .unwrap_or("")
-            .trim();
-        let processes = list_processes(if pq.is_empty() { None } else { Some(pq) }, 35);
-        return Ok(LauncherSearchResult {
-            processes,
-            indexed_files,
-            indexing_files,
-            active_file_dialog,
-            ..Default::default()
-        });
-    }
-
-    // 2. Dedicated Window Switcher mode: `w` / `w <query>` / `win <query>`
+    // 1. Dedicated Window Switcher mode: `w` / `w <query>` / `win <query>`
     if cfg!(windows) && (lower == "w" || lower == "win" || lower.starts_with("w ") || lower.starts_with("win ")) {
         let wq = lower
             .strip_prefix("win")
@@ -340,13 +249,6 @@ pub(crate) fn launcher_query(
         b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
     };
 
-    let web_engines = state
-        .settings
-        .lock()
-        .map(|s| s.web_search_engines.clone())
-        .unwrap_or_else(|_| default_web_search_engines());
-    let web_match = match_web_search_keyword(q, &web_engines);
-
     if let Some(fq) = file_only_query {
         let (ev_enabled, ev_path) = state
             .settings
@@ -401,25 +303,14 @@ pub(crate) fn launcher_query(
         });
     }
 
-    let utilities = evaluate_inline_query(q);
-    let timer_spec = parse_timer_query(q);
-    let system_commands = search_system_commands(q);
+    let web_match = state
+        .settings
+        .lock()
+        .map(|s| match_web_search_keyword(q, &s.web_search_engines))
+        .unwrap_or_else(|_| match_web_search_keyword(q, &default_web_search_engines()));
 
-    // Port inspector trigger: `:3000`, `port`, `port 8080`, `ports`
-    let ports = if lower.starts_with(':')
-        || lower == "port"
-        || lower == "ports"
-        || lower.starts_with("port ")
-    {
-        let filter = lower
-            .strip_prefix("ports")
-            .or_else(|| lower.strip_prefix("port"))
-            .unwrap_or(&lower)
-            .trim();
-        list_listening_ports(if filter.is_empty() { None } else { Some(filter) }).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let utilities = evaluate_inline_query(q);
+    let system_commands = search_system_commands(q);
 
     let boosts = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -427,165 +318,63 @@ pub(crate) fn launcher_query(
             .unwrap_or_default()
     };
 
-    let cached_scripts = state
-        .scripts_cache
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let cached_plugins = state
-        .plugins_cache
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let cached_snippets = state
-        .snippets_cache
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-
     let split_kw_args = q.split_once(char::is_whitespace);
     let scripts: Vec<ScoredScript> = if q.is_empty() {
-        let mut combined: Vec<ScoredScript> = cached_scripts
-            .into_iter()
-            .take(4)
-            .map(|entry| ScoredScript {
-                script_cmd: entry.script,
-                score: 0,
-                matched_indices: Vec::new(),
-                args: None,
-                rendered_preview: None,
-                source: "db".to_string(),
-                plugin_id: None,
-                live_query: entry.live_query,
-            })
-            .collect();
-        for entry in cached_plugins.into_iter().take(4) {
-            let p = entry.plugin;
-            let preview = p.description.clone();
-            combined.push(ScoredScript {
-                script_cmd: ScriptCommand {
-                    id: 0,
-                    title: p.title,
-                    keyword: Some(p.keyword),
-                    shell: p.shell,
-                    script: p.resolved_script,
-                    working_dir: p.resolved_working_dir,
-                    mode: p.mode,
-                    created_at: 0,
-                    updated_at: 0,
-                },
-                score: 0,
-                matched_indices: Vec::new(),
-                args: None,
-                rendered_preview: preview,
-                source: "plugin".to_string(),
-                plugin_id: Some(p.id),
-                live_query: p.live_query,
-            });
+        let mut combined = Vec::with_capacity(4);
+        if let Ok(guard) = state.scripts_cache.read() {
+            for entry in guard.iter().take(4) {
+                combined.push(ScoredScript {
+                    script_cmd: entry.script.clone(),
+                    score: 0,
+                    matched_indices: Vec::new(),
+                    args: None,
+                    rendered_preview: None,
+                });
+            }
         }
-        combined.truncate(6);
         combined
     } else {
-        let mut scored: Vec<ScoredScript> = cached_scripts
-            .into_iter()
-            .filter_map(|entry| {
-                let sc = entry.script;
-                let live_query = entry.live_query;
-                if let (Some((kw_tok, arg_rest)), Some(sc_kw)) = (split_kw_args, sc.keyword.as_deref()) {
+        let mut scored: Vec<ScoredScript> = Vec::new();
+        if let Ok(guard) = state.scripts_cache.read() {
+            for entry in guard.iter() {
+                let sc = &entry.script;
+                if let (Some((kw_tok, arg_rest)), Some(sc_kw)) =
+                    (split_kw_args, sc.keyword.as_deref())
+                {
                     if sc_kw.eq_ignore_ascii_case(kw_tok.trim()) && !arg_rest.trim().is_empty() {
                         let rendered = substitute_script_args(&sc.script, arg_rest);
-                        return Some(ScoredScript {
+                        scored.push(ScoredScript {
                             score: 1220,
                             matched_indices: Vec::new(),
                             args: Some(arg_rest.trim().to_string()),
                             rendered_preview: Some(rendered),
-                            script_cmd: sc,
-                            source: "db".to_string(),
-                            plugin_id: None,
-                            live_query,
+                            script_cmd: sc.clone(),
                         });
+                        continue;
                     }
                 }
                 let kw = sc.keyword.as_deref().unwrap_or("");
-                let m = smart_match(q, &sc.title, &entry.pinyin_full, &entry.pinyin_initials, kw)?;
-                let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
-                let preview = if live_query {
-                    Some(format!(
-                        "输入 `{} <参数>` 执行 · {}",
-                        sc.keyword.as_deref().unwrap_or("kw"),
-                        sc.script
-                    ))
-                } else {
-                    None
-                };
-                Some(ScoredScript {
-                    score: m.score + boost + 30,
-                    matched_indices: m.matched_indices,
-                    args: None,
-                    rendered_preview: preview,
-                    script_cmd: sc,
-                    source: "db".to_string(),
-                    plugin_id: None,
-                    live_query,
-                })
-            })
-            .collect();
-
-        for entry in cached_plugins {
-            let p = entry.plugin;
-            let plugin_id = p.id.clone();
-            let live_query = p.live_query;
-            let script_cmd = ScriptCommand {
-                id: 0,
-                title: p.title.clone(),
-                keyword: Some(p.keyword.clone()),
-                shell: p.shell,
-                script: p.resolved_script.clone(),
-                working_dir: p.resolved_working_dir,
-                mode: p.mode,
-                created_at: 0,
-                updated_at: 0,
-            };
-
-            if let Some((kw_tok, arg_rest)) = split_kw_args {
-                if p.keyword.eq_ignore_ascii_case(kw_tok.trim()) && !arg_rest.trim().is_empty() {
-                    let rendered = substitute_script_args(&script_cmd.script, arg_rest);
-                    scored.push(ScoredScript {
-                        score: 1220,
-                        matched_indices: Vec::new(),
-                        args: Some(arg_rest.trim().to_string()),
-                        rendered_preview: Some(rendered),
-                        script_cmd,
-                        source: "plugin".to_string(),
-                        plugin_id: Some(plugin_id),
-                        live_query,
-                    });
-                    continue;
-                }
-            }
-
-            if let Some(m) = smart_match(q, &p.title, &entry.pinyin_full, &entry.pinyin_initials, &p.keyword) {
-                let boost = boosts
-                    .get(&format!("plugin:{plugin_id}"))
-                    .copied()
-                    .unwrap_or(0);
-                let preview = p.description.or_else(|| {
-                    if live_query {
-                        Some(format!("输入 `{} <参数>` 实时查询", p.keyword))
+                if let Some(m) =
+                    smart_match(q, &sc.title, &entry.pinyin_full, &entry.pinyin_initials, kw)
+                {
+                    let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
+                    let preview = if entry.expects_args {
+                        Some(format!(
+                            "输入 `{} <参数>` 执行 · {}",
+                            sc.keyword.as_deref().unwrap_or("kw"),
+                            sc.script
+                        ))
                     } else {
                         None
-                    }
-                });
-                scored.push(ScoredScript {
-                    score: m.score + boost + 30,
-                    matched_indices: m.matched_indices,
-                    args: None,
-                    rendered_preview: preview,
-                    script_cmd,
-                    source: "plugin".to_string(),
-                    plugin_id: Some(plugin_id),
-                    live_query,
-                });
+                    };
+                    scored.push(ScoredScript {
+                        score: m.score + boost + 30,
+                        matched_indices: m.matched_indices,
+                        args: None,
+                        rendered_preview: preview,
+                        script_cmd: sc.clone(),
+                    });
+                }
             }
         }
 
@@ -594,44 +383,63 @@ pub(crate) fn launcher_query(
         scored
     };
 
-    let snippets: Vec<ScoredSnippet> = if q.is_empty() {
-        cached_snippets
-            .into_iter()
-            .take(5)
-            .map(|entry| ScoredSnippet {
-                snippet: entry.snippet,
-                score: 0,
-                matched_indices: Vec::new(),
-            })
-            .collect()
-    } else {
-        let mut scored: Vec<ScoredSnippet> = cached_snippets
-            .into_iter()
-            .filter_map(|entry| {
-                let s = entry.snippet;
-                let kw = s.keyword.as_deref().unwrap_or("");
-                let m = smart_match(q, &s.title, &entry.pinyin_full, &entry.pinyin_initials, kw).or_else(|| {
-                    if entry.lower_body.contains(&lower) {
-                        Some(flinx_launcher::MatchResult {
-                            score: 260,
-                            matched_indices: Vec::new(),
-                        })
-                    } else {
-                        None
-                    }
-                })?;
-                let boost = boosts.get(&format!("snippet:{}", s.id)).copied().unwrap_or(0);
-                Some(ScoredSnippet {
-                    score: m.score + boost,
-                    matched_indices: m.matched_indices,
-                    snippet: s,
-                })
-            })
-            .collect();
-        scored.sort_by_key(|b| std::cmp::Reverse(b.score));
-        scored.truncate(6);
-        scored
-    };
+    let snippets: Vec<ScoredSnippet> = state
+        .snippets_cache
+        .read()
+        .map(|guard| {
+            if q.is_empty() {
+                guard
+                    .iter()
+                    .take(5)
+                    .map(|entry| ScoredSnippet {
+                        snippet: entry.snippet.clone(),
+                        score: 0,
+                        matched_indices: Vec::new(),
+                    })
+                    .collect()
+            } else {
+                let mut hits: Vec<(i32, usize, Vec<usize>)> = guard
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, entry)| {
+                        let s = &entry.snippet;
+                        let kw = s.keyword.as_deref().unwrap_or("");
+                        let m = smart_match(
+                            q,
+                            &s.title,
+                            &entry.pinyin_full,
+                            &entry.pinyin_initials,
+                            kw,
+                        )
+                        .or_else(|| {
+                            if entry.lower_body.contains(&lower) {
+                                Some(flinx_launcher::MatchResult {
+                                    score: 260,
+                                    matched_indices: Vec::new(),
+                                })
+                            } else {
+                                None
+                            }
+                        })?;
+                        let boost = boosts
+                            .get(&format!("snippet:{}", s.id))
+                            .copied()
+                            .unwrap_or(0);
+                        Some((m.score + boost, idx, m.matched_indices))
+                    })
+                    .collect();
+                hits.sort_by_key(|b| std::cmp::Reverse(b.0));
+                hits.truncate(6);
+                hits.into_iter()
+                    .map(|(score, idx, matched_indices)| ScoredSnippet {
+                        snippet: guard[idx].snippet.clone(),
+                        score,
+                        matched_indices,
+                    })
+                    .collect()
+            }
+        })
+        .unwrap_or_default();
 
     let mut apps: Vec<AppEntry> = state
         .apps_cache
@@ -652,9 +460,10 @@ pub(crate) fn launcher_query(
                     "antigravity",
                     "powershell",
                 ];
-                let mut ranked: Vec<(i32, AppEntry)> = cache
+                let mut ranked: Vec<(i32, usize)> = cache
                     .iter()
-                    .map(|a| {
+                    .enumerate()
+                    .map(|(idx, a)| {
                         let ln = a.name.to_lowercase();
                         let pop_boost = POPULAR
                             .iter()
@@ -663,17 +472,24 @@ pub(crate) fn launcher_query(
                             .map(|(i, _)| 160 - i as i32 * 8)
                             .unwrap_or(0);
                         let frec = boosts.get(&format!("app:{}", a.path)).copied().unwrap_or(0);
-                        let mut item = a.clone();
-                        item.score = pop_boost + frec;
-                        (item.score, item)
+                        (pop_boost + frec, idx)
                     })
                     .collect();
-                ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-                ranked.into_iter().take(8).map(|(_, a)| a).collect()
+                ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| cache[a.1].name.cmp(&cache[b.1].name)));
+                ranked
+                    .into_iter()
+                    .take(8)
+                    .map(|(score, idx)| {
+                        let mut item = cache[idx].clone();
+                        item.score = score;
+                        item
+                    })
+                    .collect()
             } else {
-                let mut scored: Vec<AppEntry> = cache
+                let mut scored: Vec<(i32, usize, Vec<usize>)> = cache
                     .iter()
-                    .filter_map(|a| {
+                    .enumerate()
+                    .filter_map(|(idx, a)| {
                         let m = smart_match(
                             q,
                             &a.name,
@@ -682,19 +498,23 @@ pub(crate) fn launcher_query(
                             &a.aliases,
                         )?;
                         let frec = boosts.get(&format!("app:{}", a.path)).copied().unwrap_or(0);
-                        let mut item = a.clone();
-                        item.score = m.score + frec + 40;
-                        item.matched_indices = m.matched_indices;
-                        Some(item)
+                        Some((m.score + frec + 40, idx, m.matched_indices))
                     })
                     .collect();
                 scored.sort_by(|a, b| {
-                    b.score
-                        .cmp(&a.score)
-                        .then_with(|| a.name.len().cmp(&b.name.len()))
+                    b.0.cmp(&a.0)
+                        .then_with(|| cache[a.1].name.len().cmp(&cache[b.1].name.len()))
                 });
                 scored.truncate(10);
                 scored
+                    .into_iter()
+                    .map(|(score, idx, matched_indices)| {
+                        let mut item = cache[idx].clone();
+                        item.score = score;
+                        item.matched_indices = matched_indices;
+                        item
+                    })
+                    .collect()
             }
         })
         .unwrap_or_default();
@@ -785,8 +605,6 @@ pub(crate) fn launcher_query(
 
     Ok(LauncherSearchResult {
         utilities,
-        ports,
-        processes: Vec::new(),
         snippets,
         scripts,
         apps,
@@ -795,7 +613,6 @@ pub(crate) fn launcher_query(
         bookmarks,
         windows,
         system_commands,
-        timer_spec,
         files,
         grep_matches: Vec::new(),
         web_match,
@@ -818,7 +635,6 @@ pub(crate) fn list_scripts(state: State<'_, AppState>) -> Result<Vec<ScriptComma
 
 #[tauri::command]
 pub(crate) fn upsert_script(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: UpsertScriptInput,
 ) -> Result<ScriptCommand, String> {
@@ -827,19 +643,41 @@ pub(crate) fn upsert_script(
         db.upsert_script(input).map_err(|e| e.to_string())?
     };
     state.refresh_scripts_cache();
-    schedule_debounced_auto_sync(&app);
     Ok(sc)
 }
 
 #[tauri::command]
-pub(crate) fn delete_script(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), String> {
+pub(crate) fn delete_script(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.delete_script(id).map_err(|e| e.to_string())?;
     }
     state.refresh_scripts_cache();
-    schedule_debounced_auto_sync(&app);
     Ok(())
+}
+
+struct ResolvedScriptExec {
+    shell: String,
+    script: String,
+    working_dir: Option<String>,
+}
+
+fn resolve_db_script(
+    state: &AppState,
+    id: i64,
+    query: Option<&str>,
+) -> Result<ResolvedScriptExec, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let _ = db.record_launch(&format!("script:{id}"), query);
+    let sc = db
+        .get_script(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "脚本命令不存在".to_string())?;
+    Ok(ResolvedScriptExec {
+        shell: sc.shell,
+        script: sc.script,
+        working_dir: sc.working_dir,
+    })
 }
 
 #[tauri::command]
@@ -849,127 +687,14 @@ pub(crate) async fn execute_script(
     args: Option<String>,
     query: Option<String>,
 ) -> Result<ScriptRunResult, String> {
-    let sc = {
-        let db = state.db.lock().map_err(|e| e.to_string())?;
-        let _ = db.record_launch(&format!("script:{id}"), query.as_deref());
-        db.get_script(id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "脚本命令不存在".to_string())?
-    };
-
-    let final_script = substitute_script_args(&sc.script, args.as_deref().unwrap_or(""));
-
+    let exec = resolve_db_script(&state, id, query.as_deref())?;
+    let final_script = substitute_script_args(&exec.script, args.as_deref().unwrap_or(""));
     tauri::async_runtime::spawn_blocking(move || {
-        run_script_command(&sc.shell, &final_script, sc.working_dir.as_deref())
+        run_script_command(&exec.shell, &final_script, exec.working_dir.as_deref())
             .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub(crate) async fn run_script_filter(
-    state: State<'_, AppState>,
-    id: i64,
-    args: Option<String>,
-    query: Option<String>,
-) -> Result<ScriptFilterResult, String> {
-    let sc = {
-        let db = state.db.lock().map_err(|e| e.to_string())?;
-        let _ = db.record_launch(&format!("script:{id}"), query.as_deref());
-        db.get_script(id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "脚本命令不存在".to_string())?
-    };
-
-    let final_script = substitute_script_args(&sc.script, args.as_deref().unwrap_or(""));
-
-    tauri::async_runtime::spawn_blocking(move || {
-        execute_script_filter(&sc.shell, &final_script, sc.working_dir.as_deref())
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub(crate) async fn run_plugin_script(
-    state: State<'_, AppState>,
-    plugin_id: String,
-    args: Option<String>,
-    query: Option<String>,
-) -> Result<ScriptRunResult, String> {
-    let plugin = state
-        .find_cached_plugin(&plugin_id)
-        .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
-
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("plugin:{plugin_id}"), query.as_deref());
-    }
-
-    let final_script = substitute_script_args(&plugin.resolved_script, args.as_deref().unwrap_or(""));
-
-    tauri::async_runtime::spawn_blocking(move || {
-        run_script_command(
-            &plugin.shell,
-            &final_script,
-            plugin.resolved_working_dir.as_deref(),
-        )
-        .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub(crate) async fn run_plugin_script_filter(
-    state: State<'_, AppState>,
-    plugin_id: String,
-    args: Option<String>,
-    query: Option<String>,
-) -> Result<ScriptFilterResult, String> {
-    let plugin = state
-        .find_cached_plugin(&plugin_id)
-        .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
-
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("plugin:{plugin_id}"), query.as_deref());
-    }
-
-    let final_script = substitute_script_args(&plugin.resolved_script, args.as_deref().unwrap_or(""));
-
-    tauri::async_runtime::spawn_blocking(move || {
-        execute_script_filter(
-            &plugin.shell,
-            &final_script,
-            plugin.resolved_working_dir.as_deref(),
-        )
-        .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub(crate) fn list_local_plugins(
-    state: State<'_, AppState>,
-) -> Result<LocalPluginsScanResult, String> {
-    Ok(state.refresh_plugins_cache())
-}
-
-#[tauri::command]
-pub(crate) fn create_sample_plugin(state: State<'_, AppState>) -> Result<LocalPlugin, String> {
-    let created = scaffold_sample_plugin(&state.plugins_dir)?;
-    state.refresh_plugins_cache();
-    Ok(created)
-}
-
-#[tauri::command]
-pub(crate) fn open_plugins_dir(state: State<'_, AppState>) -> Result<String, String> {
-    std::fs::create_dir_all(&state.plugins_dir).map_err(|e| e.to_string())?;
-    let path_str = state.plugins_dir.to_string_lossy().to_string();
-    launch_path(&path_str).map_err(|e| e.to_string())?;
-    Ok(path_str)
 }
 
 #[tauri::command]
@@ -999,7 +724,6 @@ pub(crate) fn refresh_launcher_index(state: State<'_, AppState>) -> Result<(usiz
     if let Ok(mut bc) = state.bookmarks_cache.lock() {
         *bc = bookmarks;
     }
-    state.refresh_plugins_cache();
     state.refresh_scripts_cache();
     state.refresh_snippets_cache();
     Ok(counts)
@@ -1012,40 +736,30 @@ pub(crate) fn launch_app(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("app:{path}"), query.as_deref());
-    }
+    record_launch_best_effort(&state, &format!("app:{path}"), query.as_deref());
     launch_path(&path).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn launch_app_as_admin(app: AppHandle, path: String) -> Result<(), String> {
     launch_as_admin(&path).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn open_in_terminal(app: AppHandle, path: String) -> Result<(), String> {
     open_path_in_terminal(&path).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn open_in_vscode(app: AppHandle, path: String) -> Result<(), String> {
     open_project_with(&path, "vscode").map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
@@ -1057,17 +771,13 @@ pub(crate) fn open_file_entry(
     reveal: bool,
     query: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("file:{path}"), query.as_deref());
-    }
+    record_launch_best_effort(&state, &format!("file:{path}"), query.as_deref());
     if reveal {
         reveal_in_explorer(path)?;
     } else {
         launch_path(&path).map_err(|e| e.to_string())?;
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
 }
 
@@ -1079,24 +789,10 @@ pub(crate) fn open_git_project(
     tool: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(db) = state.db.lock() {
-        let _ = db.record_launch(&format!("proj:{path}"), query.as_deref());
-    }
+    record_launch_best_effort(&state, &format!("proj:{path}"), query.as_deref());
     open_project_with(&path, &tool).map_err(|e| e.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
     Ok(())
-}
-
-#[tauri::command]
-pub(crate) fn list_ports(filter: Option<String>) -> Result<Vec<PortInfo>, String> {
-    list_listening_ports(filter.as_deref()).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub(crate) fn kill_port_process(pid: u32, expected_name: String) -> Result<String, String> {
-    kill_process_by_pid(pid, &expected_name).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1107,7 +803,6 @@ pub(crate) fn list_snippets(state: State<'_, AppState>, query: Option<String>) -
 
 #[tauri::command]
 pub(crate) fn upsert_snippet(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: UpsertSnippetInput,
 ) -> Result<Snippet, String> {
@@ -1116,20 +811,16 @@ pub(crate) fn upsert_snippet(
         db.upsert_snippet(input).map_err(|e| e.to_string())?
     };
     state.refresh_snippets_cache();
-    sync_expander_config(&state.db, &state.settings, &state.expander_config);
-    schedule_debounced_auto_sync(&app);
     Ok(snip)
 }
 
 #[tauri::command]
-pub(crate) fn delete_snippet(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), String> {
+pub(crate) fn delete_snippet(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.delete_snippet(id).map_err(|e| e.to_string())?;
     }
     state.refresh_snippets_cache();
-    sync_expander_config(&state.db, &state.settings, &state.expander_config);
-    schedule_debounced_auto_sync(&app);
     Ok(())
 }
 
@@ -1140,14 +831,11 @@ pub(crate) fn paste_snippet(
     id: i64,
     auto_paste: bool,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    let target = auto_paste.then(macos::target).transpose()?;
     let snippet = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        let all = db.list_snippets(None).map_err(|e| e.to_string())?;
-        let found = all
-            .into_iter()
-            .find(|s| s.id == id)
+        let found = db
+            .get_snippet(id)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| "片段不存在".to_string())?;
         let _ = db.increment_snippet_usage(id);
         found
@@ -1159,19 +847,7 @@ pub(crate) fn paste_snippet(
     };
     let expanded = expand_snippet_template(&snippet.body, current_clip.as_deref())
         .replace("{{cursor}}", "");
-    let hash = sha256_hex(expanded.as_bytes());
-    if let Ok(mut guard) = state.ignore_hash.lock() {
-        *guard = Some(hash);
-    }
-    write_text_to_clipboard(&expanded).map_err(|e| e.to_string())?;
-
-    if auto_paste {
-        #[cfg(target_os = "macos")]
-        if let Some(pid) = target { macos::paste(&app, pid)?; }
-        #[cfg(not(target_os = "macos"))]
-        schedule_paste(&app);
-    }
-    Ok(expanded)
+    copy_text_internal(&app, &state, expanded, false, auto_paste)
 }
 
 // ---- Clipboard Image Preview & Shell Helpers ----

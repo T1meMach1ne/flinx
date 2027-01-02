@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowEntry {
@@ -31,90 +32,85 @@ pub struct SystemCommandEntry {
     pub matched_indices: Vec<usize>,
 }
 
+const SYSTEM_COMMANDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "lock",
+        "锁定电脑 (Lock Screen)",
+        "立即锁定当前 Windows 会话",
+        "lock screen suoping sp 锁屏 锁定",
+    ),
+    (
+        "screen_off",
+        "关闭显示器 (熄屏)",
+        "保持后台运行并立即关闭屏幕背光",
+        "screen off sleep display monitor xiping xp 熄屏 关屏",
+    ),
+    (
+        "empty_trash",
+        "清空回收站 (Empty Recycle Bin)",
+        "静默清空系统回收站并释放磁盘空间",
+        "empty trash recycle bin qingkong huishouzhan hsz 清空回收站 垃圾桶",
+    ),
+    (
+        "toggle_system_theme",
+        "切换 Windows 深色 / 浅色模式",
+        "一键反转系统与应用深浅色主题",
+        "dark light theme mode qiehuan shense qianse 深色 浅色 暗黑模式",
+    ),
+    (
+        "flush_dns",
+        "刷新 DNS 缓存 (Flush DNS)",
+        "执行 ipconfig /flushdns 清理本地域名缓存",
+        "flush dns ipconfig network shuaxin 刷新dns 网络",
+    ),
+    (
+        "vol_mute",
+        "切换系统静音 (Mute)",
+        "一键静音或恢复系统音量",
+        "mute audio sound volume jingyin jy 静音 音量",
+    ),
+    (
+        "vol_up",
+        "调高系统音量 (+Volume)",
+        "增加系统主音量",
+        "volume up louder yinliang 音量增加 调大音量",
+    ),
+    (
+        "vol_down",
+        "调低系统音量 (-Volume)",
+        "降低系统主音量",
+        "volume down quieter yinliang 音量降低 调小音量",
+    ),
+];
+
 pub fn builtin_system_commands() -> Vec<SystemCommandEntry> {
-    if !cfg!(windows) { return Vec::new(); }
-    vec![
-        SystemCommandEntry {
-            id: "lock".to_string(),
-            title: "锁定电脑 (Lock Screen)".to_string(),
-            subtitle: "立即锁定当前 Windows 会话".to_string(),
-            keywords: "lock screen suoping sp 锁屏 锁定".to_string(),
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    SYSTEM_COMMANDS
+        .iter()
+        .map(|&(id, title, subtitle, keywords)| SystemCommandEntry {
+            id: id.to_string(),
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            keywords: keywords.to_string(),
             score: 0,
             matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "screen_off".to_string(),
-            title: "关闭显示器 (熄屏)".to_string(),
-            subtitle: "保持后台运行并立即关闭屏幕背光".to_string(),
-            keywords: "screen off sleep display monitor xiping xp 熄屏 关屏".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "empty_trash".to_string(),
-            title: "清空回收站 (Empty Recycle Bin)".to_string(),
-            subtitle: "静默清空系统回收站并释放磁盘空间".to_string(),
-            keywords: "empty trash recycle bin qingkong huishouzhan hsz 清空回收站 垃圾桶".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "toggle_system_theme".to_string(),
-            title: "切换 Windows 深色 / 浅色模式".to_string(),
-            subtitle: "一键反转系统与应用深浅色主题".to_string(),
-            keywords: "dark light theme mode qiehuan shense qianse 深色 浅色 暗黑模式".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "flush_dns".to_string(),
-            title: "刷新 DNS 缓存 (Flush DNS)".to_string(),
-            subtitle: "执行 ipconfig /flushdns 清理本地域名缓存".to_string(),
-            keywords: "flush dns ipconfig network shuaxin 刷新dns 网络".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "vol_mute".to_string(),
-            title: "切换系统静音 (Mute)".to_string(),
-            subtitle: "一键静音或恢复系统音量".to_string(),
-            keywords: "mute audio sound volume jingyin jy 静音 音量".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "vol_up".to_string(),
-            title: "调高系统音量 (+Volume)".to_string(),
-            subtitle: "增加系统主音量".to_string(),
-            keywords: "volume up louder yinliang 音量增加 调大音量".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "vol_down".to_string(),
-            title: "调低系统音量 (-Volume)".to_string(),
-            subtitle: "降低系统主音量".to_string(),
-            keywords: "volume down quieter yinliang 音量降低 调小音量".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "pomodoro_25".to_string(),
-            title: "启动 25 分钟番茄钟 (Pomodoro)".to_string(),
-            subtitle: "后台专注计时，到期后发送系统提醒（也支持输入 timer 10m 喝水）".to_string(),
-            keywords: "pomodoro tomato timer focus fanqiezhong fqz 番茄钟 倒计时 专注".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-        SystemCommandEntry {
-            id: "timer_5".to_string(),
-            title: "启动 5 分钟休息倒计时".to_string(),
-            subtitle: "短暂休息 5 分钟后提醒（支持 timer 30s / timer 15m 会议）".to_string(),
-            keywords: "timer break rest countdown daojishi djs 休息 倒计时".to_string(),
-            score: 0,
-            matched_indices: Vec::new(),
-        },
-    ]
+        })
+        .collect()
+}
+
+fn cached_system_commands() -> &'static [(SystemCommandEntry, String, String)] {
+    static CACHE: OnceLock<Vec<(SystemCommandEntry, String, String)>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        builtin_system_commands()
+            .into_iter()
+            .map(|cmd| {
+                let (py_full, py_init) = compute_pinyin(&cmd.title);
+                (cmd, py_full, py_init)
+            })
+            .collect()
+    })
 }
 
 pub fn search_system_commands(query: &str) -> Vec<SystemCommandEntry> {
@@ -122,92 +118,19 @@ pub fn search_system_commands(query: &str) -> Vec<SystemCommandEntry> {
     if q.is_empty() {
         return Vec::new();
     }
-    let mut scored: Vec<SystemCommandEntry> = builtin_system_commands()
-        .into_iter()
-        .filter_map(|mut cmd| {
-            let (py_full, py_init) = compute_pinyin(&cmd.title);
-            let m = smart_match(q, &cmd.title, &py_full, &py_init, &cmd.keywords)?;
-            cmd.score = m.score;
-            cmd.matched_indices = m.matched_indices;
-            Some(cmd)
+    let mut scored: Vec<SystemCommandEntry> = cached_system_commands()
+        .iter()
+        .filter_map(|(cmd, py_full, py_init)| {
+            let m = smart_match(q, &cmd.title, py_full, py_init, &cmd.keywords)?;
+            let mut matched = cmd.clone();
+            matched.score = m.score;
+            matched.matched_indices = m.matched_indices;
+            Some(matched)
         })
         .collect();
     scored.sort_by_key(|b| std::cmp::Reverse(b.score));
     scored.truncate(6);
     scored
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ParsedTimerSpec {
-    pub seconds: u64,
-    pub label: String,
-    pub display: String,
-}
-
-/// Parse inline timer queries like `timer 25m 写代码`, `timer 30s`, `timer 10 喝水`, `pomodoro`, `倒计时 5m`.
-pub fn parse_timer_query(query: &str) -> Option<ParsedTimerSpec> {
-    let trimmed = query.trim();
-    let lower = trimmed.to_lowercase();
-
-    if lower == "pomodoro" || lower == "番茄钟" {
-        return Some(ParsedTimerSpec {
-            seconds: 25 * 60,
-            label: "番茄钟专注".to_string(),
-            display: "25 分钟".to_string(),
-        });
-    }
-
-    let rest_orig = strip_ascii_prefix(trimmed, "timer ")
-        .or_else(|| strip_ascii_prefix(trimmed, "countdown "))
-        .or_else(|| trimmed.strip_prefix("倒计时 "))
-        .or_else(|| trimmed.strip_prefix("计时 "))?
-        .trim();
-    let mut parts = rest_orig.splitn(2, char::is_whitespace);
-    let dur_tok = parts.next()?.trim().to_lowercase();
-    let label = parts
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("倒计时提醒")
-        .to_string();
-
-    let (seconds, display) = if let Some(s) = dur_tok.strip_suffix('s') {
-        let v: u64 = s.parse().ok()?;
-        if v == 0 || v > 86_400 {
-            return None;
-        }
-        (v, format!("{v} 秒"))
-    } else if let Some(h) = dur_tok.strip_suffix('h') {
-        let v: u64 = h.parse().ok()?;
-        if v == 0 || v > 24 {
-            return None;
-        }
-        (v * 3600, format!("{v} 小时"))
-    } else {
-        let m_str = dur_tok.strip_suffix('m').unwrap_or(&dur_tok);
-        let v: u64 = m_str.parse().ok()?;
-        if v == 0 || v > 1440 {
-            return None;
-        }
-        (v * 60, format!("{v} 分钟"))
-    };
-
-    Some(ParsedTimerSpec {
-        seconds,
-        label,
-        display,
-    })
-}
-
-/// Case-insensitive ASCII prefix stripping that slices `s` directly (zero UTF-8 panic risk).
-fn strip_ascii_prefix<'a>(s: &'a str, ascii_prefix: &str) -> Option<&'a str> {
-    let bytes = s.as_bytes();
-    let pb = ascii_prefix.as_bytes();
-    if bytes.len() >= pb.len() && bytes[..pb.len()].eq_ignore_ascii_case(pb) {
-        Some(&s[pb.len()..])
-    } else {
-        None
-    }
 }
 
 pub fn execute_system_command(cmd_id: &str) -> Result<String, LauncherError> {
@@ -406,33 +329,6 @@ fn toggle_windows_dark_mode() -> Result<&'static str, LauncherError> {
     }
 }
 
-/// Show a non-blocking Windows notification balloon for timers / background events.
-pub fn show_windows_notification(title: &str, body: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let t = title.replace('\'', "''");
-        let b = body.replace('\'', "''");
-        let ps = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $n = New-Object System.Windows.Forms.NotifyIcon; \
-             $n.Icon = [System.Drawing.SystemIcons]::Information; \
-             $n.Visible = $true; \
-             $n.ShowBalloonTip(5000, '{t}', '{b}', [System.Windows.Forms.ToolTipIcon]::Info); \
-             Start-Sleep -Seconds 6; \
-             $n.Dispose()"
-        );
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-            .creation_flags(0x08000000)
-            .spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (title, body);
-    }
-}
-
 // ---- Window Switcher & Lightweight Window Snap/Tiling ----
 
 #[cfg(windows)]
@@ -488,7 +384,7 @@ pub fn list_open_windows() -> Vec<WindowEntry> {
 
         let mut process_name = String::new();
         if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut pbuf = vec![0u16; 512];
+            let mut pbuf = [0u16; 512];
             let mut plen = pbuf.len() as u32;
             if QueryFullProcessImageNameW(
                 handle,

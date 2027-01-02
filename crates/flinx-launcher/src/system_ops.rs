@@ -9,22 +9,24 @@ use std::process::Command;
 
 // ---- Multi-source Windows App Indexer + Native Icon Extractor ----
 
+const APP_ALIAS_RULES: &[(&[&str], &str)] = &[
+    (&["visual studio code"], " vscode code vsc"),
+    (&["google chrome"], " chrome google liulanqi"),
+    (&["microsoft edge"], " edge msedge"),
+    (&["wechat", "微信"], " wx wechat weixin 微信"),
+    (&["windows terminal"], " wt terminal zhongduan"),
+    (&["powershell"], " ps pwsh powershell"),
+];
+
 fn make_app_entry(name: String, path: String, category: &str, aliases: &str) -> AppEntry {
     let (pinyin_full, pinyin_initials) = compute_pinyin(&name);
     let mut extra_aliases = aliases.to_string();
     let lower = name.to_lowercase();
-    if lower.contains("visual studio code") {
-        extra_aliases.push_str(" vscode code vsc");
-    } else if lower.contains("google chrome") {
-        extra_aliases.push_str(" chrome google liulanqi");
-    } else if lower.contains("microsoft edge") {
-        extra_aliases.push_str(" edge msedge");
-    } else if lower.contains("wechat") || lower.contains("微信") {
-        extra_aliases.push_str(" wx wechat weixin 微信");
-    } else if lower.contains("windows terminal") {
-        extra_aliases.push_str(" wt terminal zhongduan");
-    } else if lower.contains("powershell") {
-        extra_aliases.push_str(" ps pwsh powershell");
+    if let Some(&(_, extra)) = APP_ALIAS_RULES
+        .iter()
+        .find(|&&(needles, _)| needles.iter().any(|n| lower.contains(n)))
+    {
+        extra_aliases.push_str(extra);
     }
 
     AppEntry {
@@ -122,7 +124,7 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
     }
 
     let mut list: Vec<AppEntry> = entries.into_values().collect();
-    list.sort_by_key(|a| a.name.to_lowercase());
+    list.sort_by_cached_key(|a| a.name.to_lowercase());
     list
 }
 
@@ -197,6 +199,8 @@ fn collect_registry_app_paths(out: &mut HashMap<String, AppEntry>) {
     let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\0"
         .encode_utf16()
         .collect();
+    let mut existing_paths: HashSet<String> =
+        out.values().map(|e| e.path.to_lowercase()).collect();
 
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         let mut hkey = HKEY::default();
@@ -282,11 +286,14 @@ fn collect_registry_app_paths(out: &mut HashMap<String, AppEntry>) {
                     .unwrap_or(&key_name)
                     .to_string();
                 let dedup_key = stem.to_lowercase();
+                let exe_lower = exe_path.to_lowercase();
                 // Avoid duplicate if Start Menu already has an entry pointing to the same exe
-                if !out.values().any(|e| e.path.eq_ignore_ascii_case(&exe_path)) {
-                    out.entry(dedup_key).or_insert_with(|| {
-                        make_app_entry(stem.clone(), exe_path, "app", &key_name)
-                    });
+                if !existing_paths.contains(&exe_lower) && !out.contains_key(&dedup_key) {
+                    existing_paths.insert(exe_lower);
+                    out.insert(
+                        dedup_key,
+                        make_app_entry(stem.clone(), exe_path, "app", &key_name),
+                    );
                 }
             }
         }
@@ -520,7 +527,7 @@ pub fn scan_git_projects(roots: &[String]) -> Vec<GitProject> {
         collect_git_repos(p, 0, 2, &mut seen, &mut results);
     }
 
-    results.sort_by_key(|a| a.name.to_lowercase());
+    results.sort_by_cached_key(|a| a.name.to_lowercase());
     results.truncate(120);
     results
 }

@@ -14,9 +14,7 @@ export interface KeyEventSnapshot {
 export interface LauncherKeyboardContext {
   isMac: boolean;
   hasOpenDialog: boolean;
-  scriptFilterOpen: boolean;
   formOpen: boolean;
-  cheatsheetActive: boolean;
   menuOpen: boolean;
   menuActionCount: number;
   menuActiveIdx: number;
@@ -62,28 +60,22 @@ function getCopyablePath(item: UnifiedItem | null): string | null {
   ) {
     return item.data.path;
   }
-  if (item.kind === "process" && item.data.exe_path) {
-    return item.data.exe_path;
-  }
   return null;
 }
 
 /**
- * 按弹层优先级解析启动器键盘事件，确保模态弹窗、Script Filter、表单抽屉、
- * 命令速查与右键菜单不会向下穿透到底层列表。
+ * 按弹层优先级解析启动器键盘事件，确保模态弹窗、表单抽屉
+ * 与右键菜单不会向下穿透到底层列表。
  */
 export function resolveLauncherKeyIntent(
   e: KeyEventSnapshot,
   ctx: LauncherKeyboardContext
 ): LauncherKeyIntent {
   if (ctx.hasOpenDialog) return { type: "noop" };
-  if (ctx.scriptFilterOpen) return { type: "noop" };
 
   if (ctx.formOpen) {
     return e.key === "Escape" ? { type: "close_forms" } : { type: "noop" };
   }
-
-  if (ctx.cheatsheetActive) return { type: "noop" };
 
   if (ctx.menuOpen && ctx.menuActionCount > 0) {
     if (e.key === "Escape") return { type: "menu_close" };

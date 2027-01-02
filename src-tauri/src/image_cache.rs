@@ -4,7 +4,7 @@ use flinx_db::FlinxDb;
 use image::imageops::FilterType;
 use image::{GenericImageView, ImageFormat};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -287,23 +287,16 @@ impl ImageCache {
         }
     }
 
-    pub fn stats(&self, max_bytes: u64) -> ImageCacheStats {
+    fn scan_managed_files(&self) -> (usize, u64, HashMap<String, u64>) {
         let Ok(_guards) = self.guard_root() else {
-            return ImageCacheStats {
-                file_count: 0,
-                total_bytes: 0,
-                max_bytes,
-            };
+            return (0, 0, HashMap::new());
         };
         let Ok(entries) = fs::read_dir(&self.root) else {
-            return ImageCacheStats {
-                file_count: 0,
-                total_bytes: 0,
-                max_bytes,
-            };
+            return (0, 0, HashMap::new());
         };
         let mut file_count = 0usize;
         let mut total_bytes = 0u64;
+        let mut file_sizes = HashMap::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name_str) = name.to_str() else {
@@ -318,9 +311,16 @@ impl ImageCache {
             if !regular(&meta) || !meta.is_file() {
                 continue;
             }
+            let size = meta.len();
             file_count += 1;
-            total_bytes = total_bytes.saturating_add(meta.len());
+            total_bytes = total_bytes.saturating_add(size);
+            file_sizes.insert(name_str.to_ascii_lowercase(), size);
         }
+        (file_count, total_bytes, file_sizes)
+    }
+
+    pub fn stats(&self, max_bytes: u64) -> ImageCacheStats {
+        let (file_count, total_bytes, _) = self.scan_managed_files();
         ImageCacheStats {
             file_count,
             total_bytes,
@@ -331,31 +331,63 @@ impl ImageCache {
     pub fn enforce_limit(&self, db: &FlinxDb, max_bytes: u64) -> ImageCacheCleanupResult {
         let before = self.stats(max_bytes);
         self.collect(db);
-        let mut current = self.stats(max_bytes);
-        if current.total_bytes > max_bytes {
+        let (after_collect_count, after_collect_bytes, file_sizes) = self.scan_managed_files();
+        let mut current = ImageCacheStats {
+            file_count: after_collect_count,
+            total_bytes: after_collect_bytes,
+            max_bytes,
+        };
+        if after_collect_bytes > max_bytes {
+            let active: HashSet<String> = self
+                .session
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let mut ref_counts: HashMap<String, usize> = HashMap::new();
+            if let Ok(refs) = db.image_references() {
+                for r in refs {
+                    if let Some(name) = Path::new(&r).file_name() {
+                        *ref_counts
+                            .entry(name.to_string_lossy().to_ascii_lowercase())
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+            let mut estimated_bytes = after_collect_bytes;
+            let mut deleted_any = false;
             if let Ok(candidates) = db.list_unpinned_image_items_oldest() {
                 for (id, content) in candidates {
-                    let is_leased = Path::new(&content)
+                    let name = Path::new(&content)
                         .file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                        .map(|name| {
-                            self.session
-                                .lock()
-                                .map(|active| active.contains(&name))
-                                .unwrap_or(false)
-                        })
-                        .unwrap_or(false);
-                    if is_leased {
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase());
+                    if name.as_ref().is_some_and(|n| active.contains(n)) {
                         continue;
                     }
                     if db.delete_clipboard_item(id).is_ok() {
-                        self.collect(db);
-                        current = self.stats(max_bytes);
-                        if current.total_bytes <= max_bytes {
-                            break;
+                        deleted_any = true;
+                        if let Some(n) = name {
+                            let remaining_refs = ref_counts
+                                .get_mut(&n)
+                                .map(|c| {
+                                    *c = c.saturating_sub(1);
+                                    *c
+                                })
+                                .unwrap_or(0);
+                            if remaining_refs == 0 {
+                                if let Some(&size) = file_sizes.get(&n) {
+                                    estimated_bytes = estimated_bytes.saturating_sub(size);
+                                }
+                                if estimated_bytes <= max_bytes {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
+            }
+            if deleted_any {
+                self.collect(db);
+                current = self.stats(max_bytes);
             }
         }
         ImageCacheCleanupResult {

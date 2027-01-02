@@ -168,21 +168,26 @@ impl FileIndex {
             }
 
             let had_snapshot = !idx.is_empty();
-            let publish = |idx: &Arc<FileIndex>, items: &Vec<IndexedFile>| {
+            let mut published = 0usize;
+            let mut publish_delta = |items: &[IndexedFile]| {
+                if items.len() <= published {
+                    return;
+                }
                 if let Ok(mut guard) = idx.entries.write() {
-                    *guard = items.clone();
+                    guard.extend_from_slice(&items[published..]);
                     idx.count.store(guard.len(), Ordering::Relaxed);
+                    published = items.len();
                 }
             };
 
             for (root, depth) in priority_roots {
                 walk_files_iterative(&root, depth, 50_000, &mut seen, &mut collected, |cur| {
                     if !had_snapshot {
-                        publish(&idx, cur);
+                        publish_delta(cur);
                     }
                 });
                 if !had_snapshot {
-                    publish(&idx, &collected);
+                    publish_delta(&collected);
                 }
             }
 
@@ -195,16 +200,23 @@ impl FileIndex {
                 }
                 walk_files_iterative(&drive, 6, MAX_TOTAL_FILES, &mut seen, &mut collected, |cur| {
                     if !had_snapshot {
-                        publish(&idx, cur);
+                        publish_delta(cur);
                     }
                 });
                 if !had_snapshot {
-                    publish(&idx, &collected);
+                    publish_delta(&collected);
                 }
             }
 
             // Final atomic swap & save snapshot for next 0.1s cold start
-            publish(&idx, &collected);
+            if had_snapshot {
+                if let Ok(mut guard) = idx.entries.write() {
+                    *guard = collected;
+                    idx.count.store(guard.len(), Ordering::Relaxed);
+                }
+            } else {
+                publish_delta(&collected);
+            }
             if let Some(ref cp) = cache_path {
                 idx.save_snapshot(cp);
             }
@@ -380,12 +392,13 @@ impl FileIndex {
             return Vec::new();
         }
         let phrase = tokens.join(" ");
+        let tok_char_lens: Vec<usize> = tokens.iter().map(|t| t.chars().count()).collect();
 
         let Ok(guard) = self.entries.read() else {
             return Vec::new();
         };
 
-        let mut scored: Vec<(i32, &IndexedFile, Vec<usize>)> = Vec::with_capacity(64);
+        let mut scored: Vec<(i32, &IndexedFile)> = Vec::with_capacity(64);
 
         for item in guard.iter() {
             if directories.is_some_and(|dir| dir != item.is_dir) {
@@ -402,30 +415,23 @@ impl FileIndex {
             // Fast path pre-filter: every token must match name, path, or pinyin initials
             let mut all_match = true;
             let mut score = 0i32;
-            let mut matched_indices = Vec::new();
 
             if tokens.is_empty() {
                 score = 500;
             } else if tokens.len() == 1 {
                 let tok = tokens[0];
+                let tok_chars = tok_char_lens[0];
                 if item.lower_name == tok {
                     score = 1150;
-                    matched_indices = (0..item.name.chars().count()).collect();
                 } else if !item.is_dir && item.lower_name.rsplit_once('.').is_some_and(|(stem, _)| stem == tok) {
                     score = 1080;
-                    matched_indices = (0..tok.chars().count()).collect();
                 } else if item.lower_name.starts_with(tok) {
-                    let tok_chars = tok.chars().count();
                     score = 1000 - ((item.name.chars().count() as i32 - tok_chars as i32) * 2).min(150);
-                    matched_indices = (0..tok_chars).collect();
                 } else if !item.pinyin_initials.is_empty() && item.pinyin_initials.starts_with(tok) {
                     score = 920;
-                    let name_chars: Vec<char> = item.name.chars().collect();
-                    matched_indices = map_pinyin_initial_indices(&name_chars, tok.chars().count());
                 } else if let Some(byte_pos) = item.lower_name.find(tok) {
                     let char_pos = item.lower_name[..byte_pos].chars().count();
                     score = 780 - (char_pos as i32 * 3).min(140) - (item.name.len() as i32).min(80);
-                    matched_indices = (char_pos..char_pos + tok.chars().count()).collect();
                 } else if !item.pinyin_initials.is_empty() && item.pinyin_initials.contains(tok) {
                     score = 650;
                 } else if tok.len() >= 3 && item.lower_path.contains(tok) {
@@ -438,8 +444,6 @@ impl FileIndex {
                 for &tok in &tokens {
                     if let Some(pos) = item.lower_name.find(tok) {
                         score += if pos == 0 { 410 } else { 360 };
-                        let start = item.lower_name[..pos].chars().count();
-                        matched_indices.extend(start..start + tok.chars().count());
                     } else if !item.pinyin_initials.is_empty() && item.pinyin_initials.contains(tok) {
                         score += 300;
                     } else if item.lower_path.contains(tok) {
@@ -450,8 +454,6 @@ impl FileIndex {
                     }
                 }
                 if all_match {
-                    matched_indices.sort_unstable();
-                    matched_indices.dedup();
                     score = score * 2 / tokens.len() as i32;
                     if item.lower_name == phrase {
                         score = 1150;
@@ -472,10 +474,10 @@ impl FileIndex {
             let depth_penalty = (item.path.matches(['\\', '/']).count() as i32 * 8).min(64);
             score -= depth_penalty;
 
-            scored.push((score, item, matched_indices));
+            scored.push((score, item));
         }
 
-        let rank = |a: &(i32, &IndexedFile, Vec<usize>), b: &(i32, &IndexedFile, Vec<usize>)| {
+        let rank = |a: &(i32, &IndexedFile), b: &(i32, &IndexedFile)| {
             b.0.cmp(&a.0)
                 .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
                 .then_with(|| a.1.lower_path.cmp(&b.1.lower_path))
@@ -489,17 +491,64 @@ impl FileIndex {
 
         scored
             .into_iter()
-            .map(|(score, f, matched_indices)| FileEntry {
-                name: f.name.clone(),
-                path: f.path.clone(),
-                parent: f.parent.clone(),
-                is_dir: f.is_dir,
-                pinyin_full: String::new(),
-                pinyin_initials: f.pinyin_initials.clone(),
-                score,
-                matched_indices,
+            .map(|(score, f)| {
+                let matched_indices = compute_file_matched_indices(f, &tokens, &tok_char_lens);
+                FileEntry {
+                    name: f.name.clone(),
+                    path: f.path.clone(),
+                    parent: f.parent.clone(),
+                    is_dir: f.is_dir,
+                    pinyin_full: String::new(),
+                    pinyin_initials: f.pinyin_initials.clone(),
+                    score,
+                    matched_indices,
+                }
             })
             .collect()
+    }
+}
+
+fn compute_file_matched_indices(
+    item: &IndexedFile,
+    tokens: &[&str],
+    tok_char_lens: &[usize],
+) -> Vec<usize> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    if tokens.len() == 1 {
+        let tok = tokens[0];
+        let tok_chars = tok_char_lens[0];
+        if item.lower_name == tok {
+            (0..item.name.chars().count()).collect()
+        } else if (!item.is_dir
+            && item
+                .lower_name
+                .rsplit_once('.')
+                .is_some_and(|(stem, _)| stem == tok))
+            || item.lower_name.starts_with(tok)
+        {
+            (0..tok_chars).collect()
+        } else if !item.pinyin_initials.is_empty() && item.pinyin_initials.starts_with(tok) {
+            let name_chars: Vec<char> = item.name.chars().collect();
+            map_pinyin_initial_indices(&name_chars, tok_chars)
+        } else if let Some(byte_pos) = item.lower_name.find(tok) {
+            let char_pos = item.lower_name[..byte_pos].chars().count();
+            (char_pos..char_pos + tok_chars).collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        let mut matched_indices = Vec::new();
+        for (&tok, &tok_chars) in tokens.iter().zip(tok_char_lens.iter()) {
+            if let Some(pos) = item.lower_name.find(tok) {
+                let start = item.lower_name[..pos].chars().count();
+                matched_indices.extend(start..start + tok_chars);
+            }
+        }
+        matched_indices.sort_unstable();
+        matched_indices.dedup();
+        matched_indices
     }
 }
 
@@ -586,11 +635,12 @@ pub(crate) fn browse_directory_path(raw: &str, limit: usize) -> Vec<FileEntry> {
         });
     }
 
-    out.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| b.is_dir.cmp(&a.is_dir))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    out.sort_by_cached_key(|a| {
+        (
+            std::cmp::Reverse(a.score),
+            std::cmp::Reverse(a.is_dir),
+            a.name.to_lowercase(),
+        )
     });
     out.truncate(limit);
     out
@@ -654,13 +704,13 @@ fn is_skipped_dir_name(lower: &str) -> bool {
     lower.starts_with('.') || SKIP.contains(&lower)
 }
 
-fn walk_files_iterative<F: Fn(&Vec<IndexedFile>)>(
+fn walk_files_iterative<F: FnMut(&[IndexedFile])>(
     root: &Path,
     max_depth: usize,
     max_total: usize,
     seen: &mut HashSet<String>,
     out: &mut Vec<IndexedFile>,
-    on_batch: F,
+    mut on_batch: F,
 ) {
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     let mut last_published = out.len();
@@ -736,8 +786,4 @@ fn walk_files_iterative<F: Fn(&Vec<IndexedFile>)>(
             }
         }
     }
-}
-
-pub fn scan_quick_files() -> Vec<FileEntry> {
-    Vec::new()
 }

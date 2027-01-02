@@ -1,6 +1,7 @@
 use crate::FileEntry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// Locate Everything CLI (`es.exe`) either from user-configured path or common Windows locations.
 pub fn resolve_everything_cli(custom_path: &str) -> Option<PathBuf> {
@@ -12,34 +13,42 @@ pub fn resolve_everything_cli(custom_path: &str) -> Option<PathBuf> {
         }
     }
 
-    #[cfg(windows)]
-    {
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join("es.exe");
-                if candidate.is_file() {
-                    return Some(candidate);
+    static DEFAULT_CLI: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DEFAULT_CLI
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                if let Ok(path_var) = std::env::var("PATH") {
+                    for dir in std::env::split_paths(&path_var) {
+                        let candidate = dir.join("es.exe");
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+                for candidate in [
+                    r"C:\Program Files\Everything\es.exe",
+                    r"C:\Program Files (x86)\Everything\es.exe",
+                    r"C:\Program Files\Everything 1.5a\es.exe",
+                ] {
+                    let p = PathBuf::from(candidate);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+                if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                    let p = PathBuf::from(local)
+                        .join("Programs")
+                        .join("Everything")
+                        .join("es.exe");
+                    if p.is_file() {
+                        return Some(p);
+                    }
                 }
             }
-        }
-        for candidate in [
-            r"C:\Program Files\Everything\es.exe",
-            r"C:\Program Files (x86)\Everything\es.exe",
-            r"C:\Program Files\Everything 1.5a\es.exe",
-        ] {
-            let p = PathBuf::from(candidate);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(local).join("Programs").join("Everything").join("es.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+            None
+        })
+        .clone()
 }
 
 fn split_path_name_and_parent(line: &str) -> (String, String) {

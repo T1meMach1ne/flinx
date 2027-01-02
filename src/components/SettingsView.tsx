@@ -1,30 +1,24 @@
 import { isMac, launcherKey, clipboardKey, stackKey } from "../platform";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { motion } from "motion/react";
+import { formatFileSize } from "./launcher/helpers";
 import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
-  Cloud,
-  CloudDownload,
-  CloudUpload,
   Download,
   ExternalLink,
-  FolderOpen,
   Globe,
   Keyboard,
-  Lock,
   ChevronDown,
   Plus,
-  Puzzle,
   RefreshCw,
   Save,
   Shield,
   Trash2,
-  Upload,
 } from "lucide-react";
 import type {
   AppStatus,
@@ -32,16 +26,11 @@ import type {
   FlinxSettings,
   ImageCacheCleanupResult,
   ImageCacheStats,
-  LocalPlugin,
-  LocalPluginsScanResult,
-  PluginLoadError,
   SaveSettingsResponse,
   ShortcutConfig,
-  SyncImportSummary,
   UpdateCheckResult,
   UpdateInstallResult,
   UpdateProgressEvent,
-  WebDavPullResponse,
   WebSearchEngine,
 } from "../types/flinx";
 
@@ -89,20 +78,11 @@ function AppleSwitch({
   );
 }
 
-function formatBytes(bytes?: number | null): string {
-  if (!bytes || bytes <= 0) return "";
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 const DEFAULT_SHORTCUTS: ShortcutConfig = {
   launcher: launcherKey,
   clipboard: clipboardKey,
   quick_switch: "Ctrl+G",
   paste_stack: stackKey,
-  selection: "Alt+Shift+A",
-  ocr: "Alt+Shift+O",
-  qr: "Alt+Shift+Q",
 };
 
 export default function SettingsView({
@@ -119,7 +99,6 @@ export default function SettingsView({
   const [saved, setSaved] = useState<FlinxSettings | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [syncError, setSyncError] = useState("");
   const [saving, setSaving] = useState(false);
   const [conflicts, setConflicts] = useState<string[]>([]);
   const [ignoredInput, setIgnoredInput] = useState("");
@@ -130,7 +109,6 @@ export default function SettingsView({
   const [newEngKw, setNewEngKw] = useState("");
   const [newEngName, setNewEngName] = useState("");
   const [newEngUrl, setNewEngUrl] = useState("");
-  const [syncBusy, setSyncBusy] = useState(false);
   const [recordingKey, setRecordingKey] = useState<keyof ShortcutConfig | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(
     availableUpdate ?? null
@@ -141,10 +119,6 @@ export default function SettingsView({
   const [updateError, setUpdateError] = useState("");
   const [imageCacheStats, setImageCacheStats] = useState<ImageCacheStats | null>(null);
   const [cleaningCache, setCleaningCache] = useState(false);
-  const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([]);
-  const [pluginErrors, setPluginErrors] = useState<PluginLoadError[]>([]);
-  const [loadingPlugins, setLoadingPlugins] = useState(false);
-  const [creatingSamplePlugin, setCreatingSamplePlugin] = useState(false);
   const handledTriggerRef = useRef(0);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
@@ -169,10 +143,6 @@ export default function SettingsView({
     setConflicts(status?.shortcut_conflicts ?? []);
   }, [status?.shortcut_conflicts]);
 
-  useEffect(() => {
-    if (status?.webdav_last_sync_status) setSyncError("");
-  }, [status?.webdav_last_sync_status]);
-
   const loadSnapshot = (value: FlinxSettings) => {
     setSaved(value);
     setSettings(value);
@@ -185,7 +155,7 @@ export default function SettingsView({
   }, [availableUpdate]);
 
   useEffect(() => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    if (!isTauri()) return;
     const unlisten = listen<UpdateProgressEvent>("flinx://update-progress", ({ payload }) => {
       setUpdateProgress(payload);
     });
@@ -196,7 +166,7 @@ export default function SettingsView({
 
   const handleCheckUpdates = useCallback(async () => {
     if (checkingUpdate || installingUpdate) return;
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    if (!isTauri()) {
       onNotify("仅桌面端支持在线检查更新");
       return;
     }
@@ -263,7 +233,7 @@ export default function SettingsView({
   };
 
   const loadImageCacheStats = useCallback(async () => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    if (!isTauri()) {
       setImageCacheStats({
         file_count: 0,
         total_bytes: 0,
@@ -279,64 +249,15 @@ export default function SettingsView({
     }
   }, []);
 
-  const loadLocalPlugins = useCallback(async () => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
-      setLocalPlugins([]);
-      setPluginErrors([]);
-      return;
-    }
-    setLoadingPlugins(true);
-    try {
-      const scan = await invoke<LocalPluginsScanResult>("list_local_plugins");
-      setLocalPlugins(scan.plugins);
-      setPluginErrors(scan.errors);
-    } catch {
-      // ignore outside Tauri
-    } finally {
-      setLoadingPlugins(false);
-    }
-  }, []);
-
-  const handleCreateSamplePlugin = async () => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
-      onNotify("仅桌面端支持生成示例插件");
-      return;
-    }
-    setCreatingSamplePlugin(true);
-    try {
-      const created = await invoke<LocalPlugin>("create_sample_plugin");
-      await loadLocalPlugins();
-      onNotify(`已生成示例插件：${created.title}（触发词 ${created.keyword}）`);
-    } catch (e) {
-      onNotify(`生成示例插件失败：${String(e)}`);
-    } finally {
-      setCreatingSamplePlugin(false);
-    }
-  };
-
-  const handleOpenPluginsDir = async () => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
-      onNotify("仅桌面端支持打开本地插件目录");
-      return;
-    }
-    try {
-      const dir = await invoke<string>("open_plugins_dir");
-      onNotify(`已打开插件目录：${dir}`);
-    } catch (e) {
-      onNotify(`打开插件目录失败：${String(e)}`);
-    }
-  };
-
   useEffect(() => {
     if (active) {
       void loadImageCacheStats();
-      void loadLocalPlugins();
     }
-  }, [active, loadImageCacheStats, loadLocalPlugins]);
+  }, [active, loadImageCacheStats]);
 
   useEffect(() => {
     if (!active || saved) return;
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    if (!isTauri()) {
       const fallback: FlinxSettings = {
         max_history: 500,
         image_cache_max_mb: 200,
@@ -352,9 +273,6 @@ export default function SettingsView({
           { keyword: "gh", name: "GitHub", url_template: "https://github.com/search?q={query}" },
           { keyword: "bd", name: "百度", url_template: "https://www.baidu.com/s?wd={query}" },
         ],
-        webdav: { url: "", username: "", password: "", passphrase: "", auto_sync: false },
-        text_expander_enabled: true,
-        text_expander_prefix: ";",
         panel_opacity: 95,
         auto_check_updates: true,
         update_mirror: "",
@@ -377,6 +295,20 @@ export default function SettingsView({
     onPreviewOpacity(active ? settings?.panel_opacity : undefined);
   }, [active, settings?.panel_opacity, onPreviewOpacity]);
 
+  const savedJson = useMemo(() => (saved ? JSON.stringify(saved) : ""), [saved]);
+  const settingsJson = useMemo(() => (settings ? JSON.stringify(settings) : ""), [settings]);
+  const dirty = useMemo(
+    () =>
+      Boolean(
+        settings &&
+          saved &&
+          (settingsJson !== savedJson ||
+            ignoredInput !== saved.ignored_apps.join(", ") ||
+            rootsInput !== saved.workspace_roots.join("\n"))
+      ),
+    [settings, saved, settingsJson, savedJson, ignoredInput, rootsInput]
+  );
+
   if (!active) return null;
   if (!settings || !saved) {
     return (
@@ -388,8 +320,6 @@ export default function SettingsView({
 
   const pendingEntry = Boolean(newEngKw || newEngName || newEngUrl || newRuleName ||
     newRulePattern || newRuleRepl !== "[REDACTED]");
-  const dirty = JSON.stringify(settings) !== JSON.stringify(saved) ||
-    ignoredInput !== saved.ignored_apps.join(", ") || rootsInput !== saved.workspace_roots.join("\n");
   const cancelChanges = () => {
     setConfirmClear(false);
     loadSnapshot(saved);
@@ -519,93 +449,6 @@ export default function SettingsView({
     }
   };
 
-  const handleExportBackup = async () => {
-    try {
-      const saved = await invoke<string>("export_backup_file");
-      onNotify(`备份已导出至 ${saved}`);
-    } catch (e) {
-      if (!String(e).includes("取消")) onNotify(String(e));
-    }
-  };
-
-  const handleImportBackup = async () => {
-    if (dirty) return onNotify("导入前请先保存或取消更改");
-    setSyncBusy(true);
-    setSyncError("");
-    try {
-      const sum = await invoke<SyncImportSummary>("import_backup_file");
-      const fresh = await invoke<FlinxSettings>("get_settings");
-      loadSnapshot(fresh);
-      onRefreshStatus();
-      onNotify(
-        `导入成功：${sum.snippets_merged} 片段 · ${sum.scripts_merged} 脚本 · ${sum.pinned_merged} 置顶`
-      );
-    } catch (e) {
-      if (!String(e).includes("取消")) onNotify(String(e));
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const handleWebDavPush = async () => {
-    if (dirty) return onNotify("同步前请先保存或取消更改");
-    setSyncBusy(true);
-    setSyncError("");
-    try {
-      const msg = await invoke<string>("webdav_push_sync", { cfg: settings.webdav });
-      const fresh = await invoke<FlinxSettings>("get_settings");
-      loadSnapshot(fresh);
-      onRefreshStatus();
-      onNotify(msg);
-    } catch (e) {
-      setSyncError(String(e));
-      onRefreshStatus();
-      onNotify(String(e));
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const handleWebDavPull = async () => {
-    if (dirty) return onNotify("同步前请先保存或取消更改");
-    setSyncBusy(true);
-    setSyncError("");
-    try {
-      const resp = await invoke<WebDavPullResponse>("webdav_pull_sync", {
-        cfg: settings.webdav,
-      });
-      const fresh = await invoke<FlinxSettings>("get_settings");
-      loadSnapshot(fresh);
-      onRefreshStatus();
-      onNotify(
-        `WebDAV 拉取合并完成（${resp.encrypted ? "AES-256-GCM 已解密" : "明文"} · ${resp.summary.snippets_merged} 片段 · ${resp.summary.scripts_merged} 脚本）`
-      );
-    } catch (e) {
-      setSyncError(String(e));
-      onRefreshStatus();
-      onNotify(String(e));
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const updateWebDav = (patch: Partial<FlinxSettings["webdav"]>) => {
-    const base = settings.webdav ?? {
-      url: "",
-      username: "",
-      password: "",
-      passphrase: "",
-      auto_sync: false,
-    };
-    setSettings({
-      ...settings,
-      webdav: {
-        ...base,
-        ...patch,
-      },
-    });
-  };
-
   const renderShortcut = (field: keyof ShortcutConfig, label: string) => {
     const isRec = recordingKey === field;
     return (
@@ -643,13 +486,9 @@ export default function SettingsView({
     );
   };
 
-  const syncStatus = syncError || status?.webdav_last_sync_status || saved.webdav?.last_sync_status;
-  const syncFailed = Boolean(syncError || syncStatus?.includes("失败"));
-  const autoUpload = saved.webdav?.auto_sync;
-
   return (
     <div className="flex h-full flex-col text-sm">
-      <div inert={saving || syncBusy} className="flinx-scroll-mask min-h-0 flex-1 overflow-y-auto px-5 py-3">
+      <div inert={saving} className="flinx-scroll-mask min-h-0 flex-1 overflow-y-auto px-5 py-3">
         <div className="mx-auto max-w-4xl">
           {conflicts.length > 0 && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/12 p-3 text-amber-200 space-y-1">
@@ -700,18 +539,11 @@ export default function SettingsView({
             </div>
             {renderShortcut("launcher", "启动器快捷键")}
             {renderShortcut("clipboard", "剪贴板快捷键")}
-            <div className="flex min-h-12 items-center justify-between text-zinc-200">
-              {isMac ? (
-                <span className="text-xs text-zinc-400">macOS 暂不支持全局文本展开、窗口管理与文件对话框跳转。自动粘贴需要辅助功能权限。</span>
-              ) : <>
-              <span>全局文本展开</span>
-              <AppleSwitch
-                label="全局文本展开"
-                checked={settings.text_expander_enabled ?? true}
-                onChange={(v) => setSettings({ ...settings, text_expander_enabled: v })}
-              />
-              </>}
-            </div>
+            {isMac && (
+              <div className="flex min-h-12 items-center justify-between text-zinc-200">
+                <span className="text-xs text-zinc-400">macOS 暂不支持窗口管理与文件对话框跳转。自动粘贴需要辅助功能权限。</span>
+              </div>
+            )}
 
             <div className="space-y-2.5 py-3">
               <div className="flex items-center justify-between gap-3">
@@ -719,7 +551,7 @@ export default function SettingsView({
                   <ArrowUpCircle size={16} className="shrink-0 text-amber-400" />
                   <span className="font-medium">软件更新</span>
                   <span className="rounded-full bg-white/8 px-2 py-0.5 font-mono text-xs text-zinc-300">
-                    v{status?.version ?? "0.4.2"}
+                    v{status?.version ?? "0.5.0"}
                   </span>
                   <span className="rounded-full bg-white/6 px-2 py-0.5 text-xs text-zinc-400">
                     {isMac ? "macOS" : settings.portable_mode ? "便携版" : "安装版"}
@@ -759,7 +591,7 @@ export default function SettingsView({
                       </span>
                       {updateInfo.asset?.size ? (
                         <span className="font-mono text-zinc-400">
-                          {formatBytes(updateInfo.asset.size)}
+                          {formatFileSize(updateInfo.asset.size)}
                         </span>
                       ) : null}
                       {updateInfo.asset?.sha256 ? (
@@ -812,7 +644,7 @@ export default function SettingsView({
                         <span className="truncate">{updateProgress.message}</span>
                         <span className="shrink-0 font-mono">
                           {updateProgress.total_bytes
-                            ? `${formatBytes(updateProgress.downloaded_bytes)} / ${formatBytes(updateProgress.total_bytes)} (${updateProgress.percent}%)`
+                            ? `${formatFileSize(updateProgress.downloaded_bytes)} / ${formatFileSize(updateProgress.total_bytes)} (${updateProgress.percent}%)`
                             : `${updateProgress.percent}%`}
                         </span>
                       </div>
@@ -852,12 +684,6 @@ export default function SettingsView({
             className="mt-3 flex min-h-10 w-full items-center gap-2 rounded-lg bg-white/5 px-3 text-zinc-200 hover:bg-white/10"
           >
             <span className="mr-auto font-medium">高级设置</span>
-            {autoUpload && (
-              <span className="text-xs text-zinc-400">
-                {saved.webdav.url.trim() ? "已开启自动上传" : "自动上传缺少地址"}
-              </span>
-            )}
-            {syncFailed && <span className="text-xs text-amber-300">最近同步失败</span>}
             <ChevronDown size={16} className={advanced ? "rotate-180" : ""} />
           </button>
 
@@ -890,24 +716,8 @@ export default function SettingsView({
                     className="w-28 accent-amber-500"
                   />
                 </div>
-                {!isMac && <>
-                <label className="flex items-center justify-between text-zinc-300">
-                  <span>文本展开前缀</span>
-                  <input
-                    value={settings.text_expander_prefix ?? ";"}
-                    maxLength={3}
-                    onChange={(e) =>
-                      setSettings({ ...settings, text_expander_prefix: e.target.value })
-                    }
-                    className="w-12 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-center font-mono text-amber-300 focus:border-amber-400/50 focus:outline-none"
-                  />
-                </label>
-                {renderShortcut("quick_switch", "文件对话框路径跳转")}
-                </>}
+                {!isMac && renderShortcut("quick_switch", "文件对话框路径跳转")}
                 {renderShortcut("paste_stack", "顺序粘贴")}
-                {!isMac && renderShortcut("selection", "划词动作")}
-                {!isMac && renderShortcut("ocr", "截图识别")}
-                {!isMac && renderShortcut("qr", "二维码识别")}
               </div>
             </section>
 
@@ -966,7 +776,7 @@ export default function SettingsView({
                 </div>
               </div>
               <label className="block space-y-1">
-                <div className="font-medium text-zinc-200">{isMac ? "剪贴板排除应用（Bundle ID，逗号分隔）" : "剪贴板与文本展开排除进程（逗号分隔）"}</div>
+                <div className="font-medium text-zinc-200">{isMac ? "剪贴板排除应用（Bundle ID，逗号分隔）" : "剪贴板排除进程（逗号分隔）"}</div>
                 <textarea
                   rows={2}
                   value={ignoredInput}
@@ -1140,206 +950,6 @@ export default function SettingsView({
             </section>
 
             <section className="space-y-3 py-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 font-semibold text-zinc-100">
-                  <Puzzle size={16} className="text-amber-400" /> 本地插件目录
-                </h3>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCreateSamplePlugin()}
-                    disabled={creatingSamplePlugin}
-                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>{creatingSamplePlugin ? "生成中..." : "生成示例插件"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void loadLocalPlugins()}
-                    disabled={loadingPlugins}
-                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${loadingPlugins ? "animate-spin" : ""}`} />
-                    <span>刷新插件</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenPluginsDir()}
-                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
-                  >
-                    <FolderOpen className="h-3 w-3" />
-                    <span>打开插件目录</span>
-                  </button>
-                </div>
-              </div>
-
-              {localPlugins.length === 0 && pluginErrors.length === 0 ? (
-                <div className="rounded-xl border border-white/8 bg-black/25 px-3 py-2.5 text-xs text-zinc-400">
-                  暂未检测到本地插件。点击「生成示例插件」快速体验，或点击「打开插件目录」创建子目录与{" "}
-                  <code className="font-mono text-zinc-200">manifest.json</code>。
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {localPlugins.map((p) => (
-                    <div
-                      key={p.id}
-                      className="rounded-xl border border-white/8 bg-black/25 px-3 py-2 text-xs space-y-0.5"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-zinc-100">{p.title}</span>
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[11px] text-emerald-300">
-                          {p.keyword}
-                        </span>
-                        <span className="rounded bg-white/8 px-1.5 py-0.2 font-mono text-[10px] text-zinc-300">
-                          {p.mode === "text" ? "text" : "script_filter"}
-                        </span>
-                        {p.live_query && (
-                          <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[10px] text-sky-300">
-                            实时查询
-                          </span>
-                        )}
-                      </div>
-                      {p.description && (
-                        <div className="text-zinc-400">{p.description}</div>
-                      )}
-                      <div className="truncate font-mono text-[11px] text-zinc-500" title={p.plugin_dir}>
-                        {p.plugin_dir}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {pluginErrors.length > 0 && (
-                <div className="space-y-1.5 rounded-xl border border-amber-500/25 bg-amber-500/8 p-2.5 text-xs">
-                  <div className="flex items-center gap-1.5 font-medium text-amber-200">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                    <span>{pluginErrors.length} 个插件目录加载失败</span>
-                  </div>
-                  <div className="space-y-1.5">
-                    {pluginErrors.map((err) => (
-                      <div
-                        key={`${err.dir_name}:${err.kind}`}
-                        className="rounded-lg border border-amber-500/15 bg-black/25 px-2.5 py-1.5 space-y-0.5"
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-medium text-amber-100">{err.dir_name}</span>
-                          <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
-                            {err.kind}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-amber-100/90 break-all">{err.message}</div>
-                        <div className="truncate font-mono text-[10.5px] text-zinc-500" title={err.plugin_dir}>
-                          {err.plugin_dir}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="rounded-xl border border-white/8 bg-black/20 p-2.5 text-[11px] text-zinc-400 space-y-1">
-                <div>
-                  目录结构：<code className="font-mono text-zinc-300">&lt;data_dir&gt;/plugins/&lt;name&gt;/manifest.json</code>（仅加载该插件目录内脚本，不写入数据库或同步包）
-                </div>
-                <div className="font-mono text-[10.5px] text-zinc-500 break-all">
-                  {`{ "id": "demo", "title": "示例插件", "keyword": "demo", "shell": "powershell", "entry": "run.ps1", "mode": "script_filter", "live_query": true }`}
-                </div>
-              </div>
-            </section>
-
-            <section className="space-y-3 py-4">
-              <div className="flex items-center justify-between">
-                <h3 className="flex items-center gap-2 font-semibold text-zinc-100">
-                  <Cloud size={16} className="text-amber-400" /> 备份与同步
-                </h3>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={handleExportBackup}
-                      className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
-                    >
-                      <Download className="h-3 w-3" /> 导出 JSON
-                    </button>
-                    <button
-                      onClick={handleImportBackup}
-                      className="flinx-pressable flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/10"
-                    >
-                      <Upload className="h-3 w-3" /> 导入 JSON
-                    </button>
-                  </div>
-                </div>
-              <p className="text-xs text-zinc-400">
-                JSON 备份为明文，包含设置、片段、脚本及最近 100 条置顶文本或代码。
-              </p>
-              <div className="grid grid-cols-12 gap-1.5">
-                <input
-                  value={settings.webdav?.url ?? ""}
-                  onChange={(e) => updateWebDav({ url: e.target.value })}
-                  placeholder="WebDAV 目录或文件 URL"
-                  className="col-span-6 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
-                />
-                <input
-                  value={settings.webdav?.username ?? ""}
-                  onChange={(e) => updateWebDav({ username: e.target.value })}
-                  placeholder="账号"
-                  className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
-                />
-                <input
-                  type="password"
-                  value={settings.webdav?.password ?? ""}
-                  onChange={(e) => updateWebDav({ password: e.target.value })}
-                  placeholder="应用密码"
-                  className="col-span-3 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-400/50 focus:outline-none"
-                />
-              </div>
-              <div className="grid grid-cols-12 items-center gap-2">
-                <div className="col-span-7 flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <input
-                    type="password"
-                    value={settings.webdav?.passphrase ?? ""}
-                    onChange={(e) => updateWebDav({ passphrase: e.target.value })}
-                    placeholder="端到端加密口令（选填）"
-                    className="w-full rounded-lg border border-emerald-500/25 bg-black/40 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-emerald-400/50 focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-5 flex items-center justify-end gap-2 text-xs text-zinc-300">
-                  <span>修改后自动上传</span>
-                  <AppleSwitch
-                    label="修改后自动上传"
-                    checked={settings.webdav?.auto_sync ?? false}
-                    onChange={(v) => updateWebDav({ auto_sync: v })}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs text-zinc-500">
-                <span>WebDAV 未设口令时明文上传，拉取需手动执行。</span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    onClick={handleWebDavPush}
-                    disabled={syncBusy}
-                    className="flinx-pressable flex items-center gap-1 rounded-lg bg-sky-500/18 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/28 disabled:opacity-45"
-                  >
-                    <CloudUpload className="h-3.5 w-3.5" /> 上传同步
-                  </button>
-                  <button
-                    onClick={handleWebDavPull}
-                    disabled={syncBusy}
-                    className="flinx-pressable flex items-center gap-1 rounded-lg bg-emerald-500/18 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/28 disabled:opacity-45"
-                  >
-                    <CloudDownload className="h-3.5 w-3.5" /> 拉取合并
-                  </button>
-                </div>
-              </div>
-              {syncStatus && (
-                <p role="status" className={`break-all text-xs ${syncFailed ? "text-amber-300" : "text-zinc-400"}`}>
-                  最近同步 · {syncStatus}
-                </p>
-              )}
-            </section>
-
-            <section className="space-y-3 py-4">
               <div className="flex items-center justify-between">
                 <h3 className="flex items-center gap-2 font-semibold text-zinc-100">
                   <Activity size={16} className="text-amber-400" /> 诊断
@@ -1407,14 +1017,14 @@ export default function SettingsView({
         </span>
         <button
           onClick={cancelChanges}
-          disabled={saving || syncBusy || (!dirty && !pendingEntry)}
+          disabled={saving || (!dirty && !pendingEntry)}
           className="h-9 rounded-lg px-3 text-zinc-300 hover:bg-white/10 disabled:opacity-50"
         >
           取消更改
         </button>
         <button
           onClick={handleSave}
-          disabled={saving || syncBusy || !dirty}
+          disabled={saving || !dirty}
           className="flex h-9 items-center gap-1.5 rounded-lg bg-amber-500 px-4 font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
         >
           <Save className="size-4" /> {saving ? "保存中…" : "保存设置"}

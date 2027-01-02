@@ -86,24 +86,6 @@ pub struct UpsertScriptInput {
     pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncBundle {
-    pub version: String,
-    pub exported_at: i64,
-    pub settings: HashMap<String, String>,
-    pub snippets: Vec<Snippet>,
-    pub scripts: Vec<ScriptCommand>,
-    pub pinned_clipboard: Vec<ClipboardItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncImportSummary {
-    pub settings_restored: usize,
-    pub snippets_merged: usize,
-    pub scripts_merged: usize,
-    pub pinned_merged: usize,
-}
-
 pub struct FlinxDb {
     conn: Connection,
     path: String,
@@ -233,15 +215,7 @@ impl FlinxDb {
         )?;
 
         // Safe additive column migration for v0.3.0 clipboard tags
-        let has_tag: bool = {
-            let mut stmt = self.conn.prepare("PRAGMA table_info(clipboard_items)")?;
-            let cols: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(1))?
-                .filter_map(Result::ok)
-                .collect();
-            cols.iter().any(|c| c == "tag")
-        };
-        if !has_tag {
+        if !self.has_column("clipboard_items", "tag")? {
             self.conn.execute_batch(
                 "ALTER TABLE clipboard_items ADD COLUMN tag TEXT;
                  CREATE INDEX IF NOT EXISTS idx_clipboard_tag ON clipboard_items(tag);",
@@ -249,20 +223,24 @@ impl FlinxDb {
         }
 
         // Safe additive column migration for v0.3.0 Script Filter mode
-        let has_script_mode: bool = {
-            let mut stmt = self.conn.prepare("PRAGMA table_info(scripts)")?;
-            let cols: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(1))?
-                .filter_map(Result::ok)
-                .collect();
-            cols.iter().any(|c| c == "mode")
-        };
-        if !has_script_mode {
+        if !self.has_column("scripts", "mode")? {
             self.conn.execute_batch(
                 "ALTER TABLE scripts ADD COLUMN mode TEXT NOT NULL DEFAULT 'text';",
             )?;
         }
         Ok(())
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> Result<bool, DbError> {
+        let sql = format!("PRAGMA table_info({table})");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(1).ok().as_deref() == Some(column) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn seed_default_snippets(&self) -> Result<(), DbError> {
@@ -385,31 +363,32 @@ impl FlinxDb {
         max_history: usize,
     ) -> Result<ClipboardItem, DbError> {
         let now = Utc::now().timestamp_millis();
-        self.conn.execute(
-            r#"
-            INSERT INTO clipboard_items (kind, content, preview, content_hash, source_app, pinned, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)
-            ON CONFLICT(content_hash) DO UPDATE SET
-                updated_at = excluded.updated_at,
-                source_app = COALESCE(excluded.source_app, clipboard_items.source_app),
-                preview = excluded.preview
-            "#,
-            params![kind, content, preview, content_hash, source_app, now],
-        )?;
+        {
+            let mut stmt = self.conn.prepare_cached(
+                r#"
+                INSERT INTO clipboard_items (kind, content, preview, content_hash, source_app, pinned, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)
+                ON CONFLICT(content_hash) DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    source_app = COALESCE(excluded.source_app, clipboard_items.source_app),
+                    preview = excluded.preview
+                "#,
+            )?;
+            stmt.execute(params![kind, content, preview, content_hash, source_app, now])?;
+        }
 
         if max_history > 0 {
             self.prune_clipboard(max_history)?;
         }
 
-        let item = self.conn.query_row(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
             FROM clipboard_items
             WHERE content_hash = ?1
             "#,
-            params![content_hash],
-            row_to_clipboard_item,
         )?;
+        let item = stmt.query_row(params![content_hash], row_to_clipboard_item)?;
         Ok(item)
     }
 
@@ -430,16 +409,14 @@ impl FlinxDb {
     }
 
     pub fn get_clipboard_item(&self, id: i64) -> Result<Option<ClipboardItem>, DbError> {
-        self.conn
-            .query_row(
-                r#"
-                SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-                FROM clipboard_items
-                WHERE id = ?1
-                "#,
-                params![id],
-                row_to_clipboard_item,
-            )
+        let mut stmt = self.conn.prepare_cached(
+            r#"
+            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
+            FROM clipboard_items
+            WHERE id = ?1
+            "#,
+        )?;
+        stmt.query_row(params![id], row_to_clipboard_item)
             .optional()
             .map_err(DbError::from)
     }
@@ -490,7 +467,7 @@ impl FlinxDb {
 
     pub fn list_clipboard_tags(&self) -> Result<Vec<String>, DbError> {
         let mut out = Vec::new();
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT DISTINCT tag FROM clipboard_items WHERE tag IS NOT NULL AND tag != '' ORDER BY tag ASC",
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -507,7 +484,7 @@ impl FlinxDb {
         limit: i64,
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let mut items = Vec::new();
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
             FROM clipboard_items
@@ -532,7 +509,7 @@ impl FlinxDb {
         limit: i64,
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let mut items = Vec::new();
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT c.id, c.kind, c.content, c.preview, c.content_hash, c.source_app, c.pinned, c.tag, c.created_at, c.updated_at
             FROM clipboard_items c
@@ -560,7 +537,7 @@ impl FlinxDb {
     ) -> Result<Vec<ClipboardItem>, DbError> {
         let pattern = format!("%{}%", query);
         let mut items = Vec::new();
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
             FROM clipboard_items
@@ -695,11 +672,23 @@ impl FlinxDb {
         Ok(snippet)
     }
 
+    pub fn get_snippet(&self, id: i64) -> Result<Option<Snippet>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            r#"
+            SELECT id, title, keyword, body, category, usage_count, created_at, updated_at
+            FROM snippets WHERE id = ?1
+            "#,
+        )?;
+        stmt.query_row(params![id], row_to_snippet)
+            .optional()
+            .map_err(DbError::from)
+    }
+
     pub fn list_snippets(&self, query: Option<&str>) -> Result<Vec<Snippet>, DbError> {
         let q = query.map(str::trim).unwrap_or("");
         let mut items = Vec::new();
         if q.is_empty() {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 r#"
                 SELECT id, title, keyword, body, category, usage_count, created_at, updated_at
                 FROM snippets
@@ -712,7 +701,7 @@ impl FlinxDb {
             }
         } else {
             let pattern = format!("%{}%", q);
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 r#"
                 SELECT id, title, keyword, body, category, usage_count, created_at, updated_at
                 FROM snippets
@@ -746,30 +735,48 @@ impl FlinxDb {
     // ---- Settings ----
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
-        self.conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                params![key],
-                |r| r.get(0),
-            )
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT value FROM settings WHERE key = ?1")?;
+        stmt.query_row(params![key], |r| r.get(0))
             .optional()
             .map_err(DbError::from)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), DbError> {
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             INSERT INTO settings (key, value) VALUES (?1, ?2)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
             "#,
-            params![key, value],
         )?;
+        stmt.execute(params![key, value])?;
+        Ok(())
+    }
+
+    pub fn set_settings_batch(&self, pairs: &[(&str, &str)]) -> Result<(), DbError> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO settings (key, value) VALUES (?1, ?2)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                "#,
+            )?;
+            for (key, value) in pairs {
+                stmt.execute(params![key, value])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn get_all_settings(&self) -> Result<HashMap<String, String>, DbError> {
         let mut map = HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;
+        let mut stmt = self.conn.prepare_cached("SELECT key, value FROM settings")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (k, v) = row?;
@@ -782,19 +789,21 @@ impl FlinxDb {
 
     pub fn record_launch(&self, target_key: &str, query: Option<&str>) -> Result<(), DbError> {
         let now = Utc::now().timestamp_millis();
-        self.conn.execute(
-            r#"
-            INSERT INTO launch_history (target_key, launch_count, last_used_at)
-            VALUES (?1, 1, ?2)
-            ON CONFLICT(target_key) DO UPDATE SET
-                launch_count = launch_count + 1,
-                last_used_at = excluded.last_used_at
-            "#,
-            params![target_key, now],
-        )?;
+        {
+            let mut stmt = self.conn.prepare_cached(
+                r#"
+                INSERT INTO launch_history (target_key, launch_count, last_used_at)
+                VALUES (?1, 1, ?2)
+                ON CONFLICT(target_key) DO UPDATE SET
+                    launch_count = launch_count + 1,
+                    last_used_at = excluded.last_used_at
+                "#,
+            )?;
+            stmt.execute(params![target_key, now])?;
+        }
 
         if let Some(q) = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
-            self.conn.execute(
+            let mut stmt = self.conn.prepare_cached(
                 r#"
                 INSERT INTO query_boost (query, target_key, count, last_used_at)
                 VALUES (?1, ?2, 1, ?3)
@@ -802,8 +811,8 @@ impl FlinxDb {
                     count = count + 1,
                     last_used_at = excluded.last_used_at
                 "#,
-                params![q, target_key, now],
             )?;
+            stmt.execute(params![q, target_key, now])?;
         }
         Ok(())
     }
@@ -815,7 +824,7 @@ impl FlinxDb {
 
         let mut stmt = self
             .conn
-            .prepare("SELECT target_key, launch_count, last_used_at FROM launch_history")?;
+            .prepare_cached("SELECT target_key, launch_count, last_used_at FROM launch_history")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -840,9 +849,9 @@ impl FlinxDb {
         }
 
         if let Some(q) = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
-            let mut qstmt = self.conn.prepare(
-                "SELECT target_key, count FROM query_boost WHERE query = ?1",
-            )?;
+            let mut qstmt = self
+                .conn
+                .prepare_cached("SELECT target_key, count FROM query_boost WHERE query = ?1")?;
             let qrows = qstmt.query_map(params![q], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
             })?;
@@ -922,7 +931,7 @@ impl FlinxDb {
 
     pub fn list_scripts(&self) -> Result<Vec<ScriptCommand>, DbError> {
         let mut out = Vec::new();
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
             FROM scripts
@@ -937,15 +946,13 @@ impl FlinxDb {
     }
 
     pub fn get_script(&self, id: i64) -> Result<Option<ScriptCommand>, DbError> {
-        self.conn
-            .query_row(
-                r#"
-                SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
-                FROM scripts WHERE id = ?1
-                "#,
-                params![id],
-                row_to_script,
-            )
+        let mut stmt = self.conn.prepare_cached(
+            r#"
+            SELECT id, title, keyword, shell, script, working_dir, mode, created_at, updated_at
+            FROM scripts WHERE id = ?1
+            "#,
+        )?;
+        stmt.query_row(params![id], row_to_script)
             .optional()
             .map_err(DbError::from)
     }
@@ -954,155 +961,6 @@ impl FlinxDb {
         self.conn
             .execute("DELETE FROM scripts WHERE id = ?1", params![id])?;
         Ok(())
-    }
-
-    // ---- Export / Import / Cross-Device Sync Bundle ----
-
-    pub fn export_sync_bundle(&self, app_version: &str) -> Result<SyncBundle, DbError> {
-        const PORTABLE_KEYS: &[&str] = &[
-            "max_history",
-            "ignored_apps",
-            "workspace_roots",
-            "custom_redact_rules",
-            "shortcuts",
-            "theme",
-            "privacy_mask",
-            "web_search_engines",
-            "text_expander_enabled",
-            "text_expander_prefix",
-            "panel_opacity",
-        ];
-
-        let all_settings = self.get_all_settings()?;
-        let mut settings = HashMap::new();
-        for k in PORTABLE_KEYS {
-            if let Some(v) = all_settings.get(*k) {
-                settings.insert((*k).to_string(), v.clone());
-            }
-        }
-
-        let snippets = self.list_snippets(None)?;
-        let scripts = self.list_scripts()?;
-
-        let mut pinned_clipboard = Vec::new();
-        let mut stmt = self.conn.prepare(
-            r#"
-            SELECT id, kind, content, preview, content_hash, source_app, pinned, tag, created_at, updated_at
-            FROM clipboard_items
-            WHERE pinned = 1 AND kind IN ('text', 'code')
-            ORDER BY updated_at DESC
-            LIMIT 100
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_clipboard_item)?;
-        for r in rows {
-            pinned_clipboard.push(r?);
-        }
-
-        Ok(SyncBundle {
-            version: app_version.to_string(),
-            exported_at: Utc::now().timestamp_millis(),
-            settings,
-            snippets,
-            scripts,
-            pinned_clipboard,
-        })
-    }
-
-    pub fn import_sync_bundle(&self, bundle: &SyncBundle) -> Result<SyncImportSummary, DbError> {
-        const PORTABLE_KEYS: &[&str] = &[
-            "max_history",
-            "ignored_apps",
-            "workspace_roots",
-            "custom_redact_rules",
-            "shortcuts",
-            "theme",
-            "privacy_mask",
-            "web_search_engines",
-            "text_expander_enabled",
-            "text_expander_prefix",
-            "panel_opacity",
-        ];
-
-        let mut settings_restored = 0usize;
-        for (k, v) in &bundle.settings {
-            if PORTABLE_KEYS.contains(&k.as_str()) {
-                self.set_setting(k, v)?;
-                settings_restored += 1;
-            }
-        }
-
-        // Idempotent merge of snippets (match by keyword or title+body)
-        let existing_snips = self.list_snippets(None)?;
-        let mut snippets_merged = 0usize;
-        for s in &bundle.snippets {
-            let match_id = existing_snips
-                .iter()
-                .find(|e| {
-                    (s.keyword.is_some() && e.keyword == s.keyword)
-                        || (e.title == s.title && e.body == s.body)
-                })
-                .map(|e| e.id);
-            let _ = self.upsert_snippet(UpsertSnippetInput {
-                id: match_id,
-                title: s.title.clone(),
-                keyword: s.keyword.clone(),
-                body: s.body.clone(),
-                category: s.category.clone(),
-            })?;
-            snippets_merged += 1;
-        }
-
-        // Idempotent merge of scripts (match by keyword or title+script)
-        let existing_scripts = self.list_scripts()?;
-        let mut scripts_merged = 0usize;
-        for sc in &bundle.scripts {
-            let match_id = existing_scripts
-                .iter()
-                .find(|e| {
-                    (sc.keyword.is_some() && e.keyword == sc.keyword)
-                        || (e.title == sc.title && e.script == sc.script)
-                })
-                .map(|e| e.id);
-            let _ = self.upsert_script(UpsertScriptInput {
-                id: match_id,
-                title: sc.title.clone(),
-                keyword: sc.keyword.clone(),
-                shell: sc.shell.clone(),
-                script: sc.script.clone(),
-                working_dir: sc.working_dir.clone(),
-                mode: sc.mode.clone(),
-            })?;
-            scripts_merged += 1;
-        }
-
-        // Idempotent merge of pinned text/code clipboard items
-        let mut pinned_merged = 0usize;
-        for item in &bundle.pinned_clipboard {
-            if item.kind != "text" && item.kind != "code" {
-                continue;
-            }
-            let upserted = self.upsert_clipboard_item(
-                &item.kind,
-                &item.content,
-                &item.preview,
-                &item.content_hash,
-                item.source_app.as_deref(),
-                0,
-            )?;
-            self.conn.execute(
-                "UPDATE clipboard_items SET pinned = 1, tag = COALESCE(?1, tag) WHERE id = ?2",
-                params![item.tag, upserted.id],
-            )?;
-            pinned_merged += 1;
-        }
-
-        Ok(SyncImportSummary {
-            settings_restored,
-            snippets_merged,
-            scripts_merged,
-            pinned_merged,
-        })
     }
 }
 
@@ -1297,39 +1155,6 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn sync_bundle_export_and_idempotent_import() {
-        let (db1, path1) = temp_db();
-        db1.set_setting("theme", "light").unwrap();
-        let pinned = db1
-            .upsert_clipboard_item("code", "let x = 42;", "let x = 42;", "pin_hash_1", Some("Code.exe"), 50)
-            .unwrap();
-        db1.toggle_pin_clipboard(pinned.id).unwrap();
-
-        let bundle = db1.export_sync_bundle("0.2.0").expect("export");
-        assert_eq!(bundle.settings.get("theme").map(String::as_str), Some("light"));
-        assert_eq!(bundle.pinned_clipboard.len(), 1);
-        assert!(bundle.snippets.len() >= 4);
-        assert!(bundle.scripts.len() >= 3);
-
-        // Import into a clean second DB, then import again to verify idempotency
-        let (db2, path2) = temp_db();
-        let sum1 = db2.import_sync_bundle(&bundle).expect("import 1");
-        assert_eq!(sum1.pinned_merged, 1);
-        assert_eq!(db2.get_setting("theme").unwrap().as_deref(), Some("light"));
-        let snip_count_after_1 = db2.list_snippets(None).unwrap().len();
-        let script_count_after_1 = db2.list_scripts().unwrap().len();
-
-        let _sum2 = db2.import_sync_bundle(&bundle).expect("import 2");
-        assert_eq!(db2.list_snippets(None).unwrap().len(), snip_count_after_1);
-        assert_eq!(db2.list_scripts().unwrap().len(), script_count_after_1);
-
-        drop(db1);
-        drop(db2);
-        let _ = std::fs::remove_file(path1);
-        let _ = std::fs::remove_file(path2);
     }
 
     #[test]

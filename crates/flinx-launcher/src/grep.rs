@@ -215,11 +215,37 @@ fn truncate_line(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn find_ascii_case_insensitive(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> {
+    if lower_needle.is_empty() {
+        return Some(0);
+    }
+    if lower_needle.len() > haystack.len() {
+        return None;
+    }
+    let first = lower_needle[0];
+    let rest = &lower_needle[1..];
+    let end = haystack.len() - lower_needle.len();
+    for i in 0..=end {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + lower_needle.len()]
+                .iter()
+                .zip(rest.iter())
+                .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
 fn fallback_rust_grep(roots: &[PathBuf], pattern: &str, limit: usize) -> Vec<GrepMatch> {
     let needle = pattern.to_lowercase();
+    let needle_is_ascii = needle.is_ascii();
+    let needle_bytes = needle.as_bytes();
     let mut results = Vec::new();
     let mut stack: Vec<PathBuf> = roots.iter().filter(|r| r.exists()).cloned().collect();
     let mut visited_files = 0usize;
+    let mut line_buf = String::with_capacity(256);
 
     while let Some(dir) = stack.pop() {
         if results.len() >= limit || visited_files >= MAX_VISITED_FILES {
@@ -254,26 +280,44 @@ fn fallback_rust_grep(roots: &[PathBuf], pattern: &str, limit: usize) -> Vec<Gre
             }
             visited_files += 1;
             let Ok(file) = File::open(&path) else { continue };
-            let reader = BufReader::new(file);
+            let mut reader = BufReader::new(file);
             let mut per_file_hits = 0usize;
-            for (idx, line_res) in reader.lines().enumerate() {
+            let mut line_number = 0usize;
+            let mut file_meta: Option<(String, String, String)> = None;
+
+            loop {
                 if results.len() >= limit || per_file_hits >= 5 {
                     break;
                 }
-                let Ok(line) = line_res else { break };
-                let lower = line.to_lowercase();
-                if let Some(pos) = lower.find(&needle) {
+                line_buf.clear();
+                match reader.read_line(&mut line_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                line_number += 1;
+                let line = line_buf.trim_end_matches(['\r', '\n']);
+                let found_pos = if needle_is_ascii {
+                    find_ascii_case_insensitive(line.as_bytes(), needle_bytes)
+                } else {
+                    line.to_lowercase().find(&needle)
+                };
+                if let Some(pos) = found_pos {
                     per_file_hits += 1;
-                    let file_name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
+                    let (path_str, file_name, rel_path) = file_meta.get_or_insert_with(|| {
+                        let path_str = path.to_string_lossy().to_string();
+                        let file_name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let rel_path = make_rel_path(roots, &path);
+                        (path_str, file_name, rel_path)
+                    });
                     results.push(GrepMatch {
-                        path: path.to_string_lossy().to_string(),
-                        file_name,
-                        rel_path: make_rel_path(roots, &path),
-                        line_number: idx + 1,
-                        line_text: truncate_line(&line, 200),
+                        path: path_str.clone(),
+                        file_name: file_name.clone(),
+                        rel_path: rel_path.clone(),
+                        line_number,
+                        line_text: truncate_line(line, 200),
                         match_start: pos,
                         match_end: pos + needle.len(),
                     });

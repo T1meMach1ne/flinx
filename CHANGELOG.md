@@ -2,6 +2,18 @@
 
 本文件记录 **Flinx** 的所有重要变更。
 
+## [0.5.0] - 2027-01-02
+
+### 性能优化
+- **消除高频按键与剪贴板空转开销**：修复 `App.tsx` 与 `ClipboardView.tsx` 每次搜索按键重建 Tauri 事件监听和触发冗余状态 IPC 的问题；Windows 剪贴板监控改为先检查 `GetClipboardSequenceNumber()`，序列号未变时直接跳过，避免截图停留剪贴板期间每 350ms 重复编码 PNG 与计算 SHA-256。
+- **搜索与索引热路径加速**：`FileIndex` 首次全盘建索引改为游标增量追加，消除 $O(N^2)$ 深拷贝；文件搜索延迟计算高亮下标至 Top-K 截断之后；`smart_match` 统一为单态化实现并保留纯 ASCII 零分配路径；启动器搜索消除读锁内全量缓存克隆；`ImageCache::enforce_limit` 改为单次目录扫描与批量淘汰；SQLite 高频查询改用 `prepare_cached` 并对批量设置写入使用单事务提交；复用全局 `reqwest::Client`。
+- **前端渲染优化**：`HighlightedText` 合并连续高亮区间减少 DOM 节点；抽离 `React.memo` 化的 `LauncherItemRow` 减少列表行重渲染；剪贴板选中项预览增加 60ms 防抖并移除滚屏强制同步回流；透明度预览直接写 CSS 变量。
+
+### 架构精简与裁剪
+- **聚焦核心体验，源码净减 6,163 行（-26.5%）**：移除本地插件与 Script Filter 面板、WebDAV 加密同步与导入导出、划词快捷浮窗与截屏 OCR/二维码识别、Win32 常驻全局键盘钩子文本展开、命令速查表弹窗、进程/端口/倒计时器以及剪贴板 Diff/多选合并/格式转换预览。
+- **完整保留核心与高频能力**：保留应用/窗口启动、拼音模糊搜索、全盘文件索引与预览、Everything 加速、代码 `grep`、书签/IDE/Git 检索、数学与智能转换器、`Ctrl+K` 二级操作菜单、普通自定义脚本与片段编辑、剪贴板历史/图片/隐私脱敏/粘贴栈（Paste Stack）以及多镜像自动更新器。
+- **依赖与产物体积瘦身**：移除 `hmac`、`pbkdf2`、`aes-gcm`、`rfd`、`netstat2`、`rqrr`、WinRT OCR 特性以及前端 `diff`、`qrcode.react`、`sql-formatter`；前端 JS 产物体积减少约 37%（~826 kB 降至 ~517 kB）。
+
 ## [0.4.2] - 2027-01-02
 
 ### 新增

@@ -55,46 +55,6 @@ pub fn script_presets() -> Vec<ScriptPreset> {
             description: "示例：bigfiles D:\\Downloads".to_string(),
             mode: "text".to_string(),
         },
-        ScriptPreset {
-            title: "[插件] 本机网卡与 IP 列表".to_string(),
-            keyword: "netip".to_string(),
-            shell: "powershell".to_string(),
-            script: "$items = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' } | ForEach-Object { @{ title=$_.IPAddress; subtitle=$_.InterfaceAlias; arg=$_.IPAddress; action='copy'; badge='IPv4' } }; @{ items=@($items) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
-            description: "Script Filter 插件示例：返回可搜索、回车复制的本机网卡列表".to_string(),
-            mode: "script_filter".to_string(),
-        },
-        ScriptPreset {
-            title: "[插件] 环境变量速查".to_string(),
-            keyword: "envlist".to_string(),
-            shell: "powershell".to_string(),
-            script: "$q='{{arg}}'.ToLower(); $items = Get-ChildItem Env: | Where-Object { !$q -or $_.Name.ToLower().Contains($q) -or $_.Value.ToLower().Contains($q) } | Select-Object -First 50 | ForEach-Object { @{ title=$_.Name; subtitle=$_.Value; arg=$_.Value; action='copy'; badge='ENV' } }; @{ items=@($items) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
-            description: "Script Filter 插件示例：输入 envlist path 检索并回车复制环境变量值".to_string(),
-            mode: "script_filter".to_string(),
-        },
-        ScriptPreset {
-            title: "[插件] SSH 主机速连".to_string(),
-            keyword: "ssh".to_string(),
-            shell: "powershell".to_string(),
-            script: "$q='{{arg}}'.ToLower(); $cfg=Join-Path $env:USERPROFILE '.ssh\\config'; $items=@(); if(Test-Path $cfg){ $cur=$null; $all=@(); foreach($line in (Get-Content $cfg -ErrorAction SilentlyContinue)){ $t=$line.Trim(); if(!$t -or $t.StartsWith('#')){ continue }; if($t -match '^(?i)Host\\s+(.+)$'){ if($cur){ $all+=$cur }; $cur=@{ host=$Matches[1].Trim(); hostname=''; user='' } } elseif($cur -and $t -match '^(?i)HostName\\s+(.+)$'){ $cur.hostname=$Matches[1].Trim() } elseif($cur -and $t -match '^(?i)User\\s+(.+)$'){ $cur.user=$Matches[1].Trim() } }; if($cur){ $all+=$cur }; foreach($h in $all){ foreach($alias in ($h.host -split '\\s+')){ if(!$alias -or $alias -match '[*?]'){ continue }; $addr=if($h.hostname){ $h.hostname }else{ $alias }; $sub=if($h.user){ \"$($h.user)@$addr\" }else{ $addr }; if(!$q -or $alias.ToLower().Contains($q) -or $sub.ToLower().Contains($q)){ $items+=@{ title=$alias; subtitle=$sub; arg=\"ssh $alias\"; action='copy'; badge='SSH'; secondary_action='copy'; secondary_arg=$addr; secondary_label='复制主机地址' } } } } }; @{ items=@($items | Select-Object -First 50) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
-            description: "解析 ~/.ssh/config 主机列表，回车复制 ssh 命令，Shift+Enter 复制主机地址".to_string(),
-            mode: "script_filter".to_string(),
-        },
-        ScriptPreset {
-            title: "[插件] Git 分支速查".to_string(),
-            keyword: "gitb".to_string(),
-            shell: "powershell".to_string(),
-            script: "$q='{{arg}}'.ToLower(); $items=@(); try{ $lines=& git branch --format='%(refname:short)|%(HEAD)|%(committerdate:relative)' 2>$null; if($LASTEXITCODE -eq 0 -and $lines){ foreach($line in $lines){ $p=$line -split '\\|',3; $name=$p[0].Trim(); if(!$name){ continue }; $isCur=($p.Length -gt 1 -and $p[1].Trim() -eq '*'); $rel=if($p.Length -gt 2){ $p[2].Trim() }else{ '' }; if(!$q -or $name.ToLower().Contains($q)){ $items+=@{ title=$name; subtitle=$(if($isCur){ \"当前分支 · $rel\" }else{ $rel }); arg=\"git checkout $name\"; action='copy'; badge=$(if($isCur){ 'HEAD' }else{ 'GIT' }); secondary_action='copy'; secondary_arg=$name; secondary_label='复制分支名' } } } } }catch{}; @{ items=@($items | Select-Object -First 50) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
-            description: "列出工作目录 Git 分支（需配置工作目录），回车复制 checkout 命令，Shift+Enter 复制分支名".to_string(),
-            mode: "script_filter".to_string(),
-        },
-        ScriptPreset {
-            title: "[插件] Docker 容器列表".to_string(),
-            keyword: "dockerps".to_string(),
-            shell: "powershell".to_string(),
-            script: "$q='{{arg}}'.ToLower(); $items=@(); if(!(Get-Command docker -ErrorAction SilentlyContinue)){ $items+=@{ title='未检测到 Docker CLI'; subtitle='请确认已安装 Docker 并将其加入 PATH'; arg='docker ps'; action='copy'; badge='提示' } }else{ $lines=& docker ps --format \"{{.ID}}`t{{.Names}}`t{{.Image}}`t{{.Status}}\" 2>&1; if($LASTEXITCODE -ne 0){ $items+=@{ title='Docker 未运行或无法连接'; subtitle=(($lines | Out-String).Trim() -replace '[\\r\\n]+',' '); arg='docker ps'; action='copy'; badge='提示' } }else{ foreach($line in $lines){ if(!$line){ continue }; $p=$line -split \"`t\",4; if($p.Length -lt 2){ continue }; $id=$p[0]; $name=$p[1]; $img=if($p.Length -gt 2){ $p[2] }else{ '' }; $st=if($p.Length -gt 3){ $p[3] }else{ '' }; if(!$q -or $name.ToLower().Contains($q) -or $id.ToLower().Contains($q) -or $img.ToLower().Contains($q)){ $items+=@{ title=$name; subtitle=\"$id · $img · $st\"; arg=$id; action='copy'; badge='DOCKER'; secondary_action='copy'; secondary_arg=\"docker logs -f $id\"; secondary_label='复制日志命令' } } } } }; @{ items=@($items | Select-Object -First 50) } | ConvertTo-Json -Depth 4 -Compress".to_string(),
-            description: "列出运行中的 Docker 容器，回车复制容器 ID，Shift+Enter 复制 docker logs -f 命令".to_string(),
-            mode: "script_filter".to_string(),
-        },
     ]
 }
 

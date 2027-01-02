@@ -183,27 +183,24 @@ fn collect_jetbrains_recent(
     }
 }
 
+const JETBRAINS_PRODUCTS: &[(&str, &str, &[&str])] = &[
+    ("intellijidea", "IntelliJ IDEA", &["idea64.exe", "idea"]),
+    ("webstorm", "WebStorm", &["webstorm64.exe", "webstorm"]),
+    ("pycharm", "PyCharm", &["pycharm64.exe", "pycharm"]),
+    ("goland", "GoLand", &["goland64.exe", "goland"]),
+    ("rustrover", "RustRover", &["rustrover64.exe", "rustrover"]),
+    ("clion", "CLion", &["clion64.exe", "clion"]),
+    ("datagrip", "DataGrip", &["datagrip64.exe", "datagrip"]),
+    ("rider", "Rider", &["rider64.exe", "rider"]),
+];
+
 fn simplify_jetbrains_label(folder_name: &str) -> String {
     let lower = folder_name.to_lowercase();
-    if lower.starts_with("intellijidea") {
-        "IntelliJ IDEA".to_string()
-    } else if lower.starts_with("webstorm") {
-        "WebStorm".to_string()
-    } else if lower.starts_with("pycharm") {
-        "PyCharm".to_string()
-    } else if lower.starts_with("goland") {
-        "GoLand".to_string()
-    } else if lower.starts_with("rustrover") {
-        "RustRover".to_string()
-    } else if lower.starts_with("clion") {
-        "CLion".to_string()
-    } else if lower.starts_with("datagrip") {
-        "DataGrip".to_string()
-    } else if lower.starts_with("rider") {
-        "Rider".to_string()
-    } else {
-        folder_name.to_string()
-    }
+    JETBRAINS_PRODUCTS
+        .iter()
+        .find(|&&(prefix, _, _)| lower.starts_with(prefix))
+        .map(|&(_, label, _)| label.to_string())
+        .unwrap_or_else(|| folder_name.to_string())
 }
 
 fn extract_xml_attr_values(xml: &str, marker: &str) -> Vec<String> {
@@ -302,45 +299,31 @@ pub fn open_ide_project(
                 // Prioritize the exact JetBrains IDE matching the project's source product
                 let label_lower = ide_label.unwrap_or("").to_lowercase();
                 let mut candidates: Vec<&str> = Vec::new();
-                if label_lower.contains("webstorm") {
-                    candidates.extend(["webstorm64.exe", "webstorm"]);
-                } else if label_lower.contains("pycharm") {
-                    candidates.extend(["pycharm64.exe", "pycharm"]);
-                } else if label_lower.contains("goland") {
-                    candidates.extend(["goland64.exe", "goland"]);
-                } else if label_lower.contains("rustrover") {
-                    candidates.extend(["rustrover64.exe", "rustrover"]);
-                } else if label_lower.contains("clion") {
-                    candidates.extend(["clion64.exe", "clion"]);
-                } else if label_lower.contains("rider") {
-                    candidates.extend(["rider64.exe", "rider"]);
-                } else if label_lower.contains("datagrip") {
-                    candidates.extend(["datagrip64.exe", "datagrip"]);
+                if let Some(&(_, _, bins)) = JETBRAINS_PRODUCTS.iter().find(|&&(prefix, label, _)| {
+                    label_lower.contains(prefix) || label_lower.contains(&label.to_lowercase())
+                }) {
+                    candidates.extend_from_slice(bins);
                 }
-                for fallback in [
-                    "idea64.exe",
-                    "idea",
-                    "webstorm64.exe",
-                    "webstorm",
-                    "pycharm64.exe",
-                    "pycharm",
-                    "goland64.exe",
-                    "goland",
-                    "rustrover64.exe",
-                    "rustrover",
-                ] {
-                    if !candidates.contains(&fallback) {
-                        candidates.push(fallback);
+                for &(_, _, bins) in JETBRAINS_PRODUCTS.iter().take(5) {
+                    for &bin in bins {
+                        if !candidates.contains(&bin) {
+                            candidates.push(bin);
+                        }
                     }
                 }
 
+                let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+                    .map(|v| std::env::split_paths(&v).collect())
+                    .unwrap_or_default();
+
                 for bin in candidates {
-                    let found = Command::new("where")
-                        .arg(bin)
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
-                        .map(|o| o.status.success())
-                        .unwrap_or(false);
+                    let found = path_dirs.iter().any(|dir| {
+                        dir.join(bin).is_file()
+                            || (!bin.contains('.')
+                                && ["exe", "cmd", "bat"]
+                                    .iter()
+                                    .any(|ext| dir.join(format!("{bin}.{ext}")).is_file()))
+                    });
                     if found {
                         Command::new("cmd")
                             .args(["/C", bin, path])
@@ -466,7 +449,7 @@ pub fn search_bookmarks(bookmarks: &[BookmarkEntry], query: &str, limit: usize) 
         return bookmarks.iter().take(limit).cloned().collect();
     }
     let lower = q.to_lowercase();
-    let mut scored: Vec<BookmarkEntry> = bookmarks
+    let mut scored: Vec<(i32, Vec<usize>, &BookmarkEntry)> = bookmarks
         .iter()
         .filter_map(|b| {
             let m = smart_match(q, &b.title, &b.pinyin_full, &b.pinyin_initials, &b.folder)
@@ -480,15 +463,20 @@ pub fn search_bookmarks(bookmarks: &[BookmarkEntry], query: &str, limit: usize) 
                         None
                     }
                 })?;
-            let mut item = b.clone();
-            item.score = m.score;
-            item.matched_indices = m.matched_indices;
-            Some(item)
+            Some((m.score, m.matched_indices, b))
         })
         .collect();
-    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
+    scored.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
     scored.truncate(limit);
     scored
+        .into_iter()
+        .map(|(score, matched_indices, b)| {
+            let mut item = b.clone();
+            item.score = score;
+            item.matched_indices = matched_indices;
+            item
+        })
+        .collect()
 }
 
 pub fn search_ide_projects(projects: &[IdeProject], query: &str, limit: usize) -> Vec<IdeProject> {
@@ -496,17 +484,22 @@ pub fn search_ide_projects(projects: &[IdeProject], query: &str, limit: usize) -
     if q.is_empty() {
         return projects.iter().take(limit).cloned().collect();
     }
-    let mut scored: Vec<IdeProject> = projects
+    let mut scored: Vec<(i32, Vec<usize>, &IdeProject)> = projects
         .iter()
         .filter_map(|p| {
             let m = smart_match(q, &p.name, &p.pinyin_full, &p.pinyin_initials, &p.ide_label)?;
-            let mut item = p.clone();
-            item.score = m.score;
-            item.matched_indices = m.matched_indices;
-            Some(item)
+            Some((m.score, m.matched_indices, p))
         })
         .collect();
-    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
+    scored.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
     scored.truncate(limit);
     scored
+        .into_iter()
+        .map(|(score, matched_indices, p)| {
+            let mut item = p.clone();
+            item.score = score;
+            item.matched_indices = matched_indices;
+            item
+        })
+        .collect()
 }

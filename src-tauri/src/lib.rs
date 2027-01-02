@@ -1,60 +1,45 @@
-﻿mod crypto_sync;
-mod file_actions;
-mod image_cache;
-#[cfg(windows)]
-mod quick_actions;
+﻿mod image_cache;
 #[cfg(target_os = "macos")]
 mod macos;
 mod updater;
 mod clipboard_cmds;
 mod launcher_cmds;
-mod sync_cmds;
 use clipboard_cmds::*;
 use launcher_cmds::*;
-use sync_cmds::*;
 #[cfg(not(target_os = "macos"))]
 use flinx_clipboard::{get_foreground_app_name, simulate_paste};
 use image_cache::{
     inspect_image, ImageCache, ImageCacheCleanupResult, ImageCacheStats, ImageMetadata,
 };
 
-use base64::Engine;
-use chrono::Utc;
-use crypto_sync::{decode_sync_payload, encode_sync_payload};
 use flinx_clipboard::{
-    classify_text, detect_available_transforms, make_preview,
-    read_system_clipboard, redact_with_custom_rules, sha256_hex,
-    start_text_expander, transform_text, write_image_file_to_clipboard, write_text_to_clipboard,
-    CapturedClipboard, CustomRedactRule, ExpanderConfig, ExpanderEntry, RedactResult,
-    TransformAction, TransformOption,
+    classify_text, make_preview, read_system_clipboard, redact_with_custom_rules, sha256_hex,
+    write_image_file_to_clipboard, write_text_to_clipboard, CapturedClipboard, CustomRedactRule,
+    RedactResult,
 };
 use flinx_db::{
-    ClipboardItem, DbStats, FlinxDb, ScriptCommand, Snippet, SyncImportSummary, UpsertScriptInput,
+    ClipboardItem, DbStats, FlinxDb, ScriptCommand, Snippet, UpsertScriptInput,
     UpsertSnippetInput,
 };
 use flinx_launcher::{
     compute_pinyin, current_unix_timestamp, default_web_search_engines, evaluate_inline_query,
-    execute_script_filter, execute_system_command, expand_snippet_template, extract_file_icon_data_url,
+    execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, grep_in_roots, is_file_dialog_hwnd,
-    jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, list_processes,
-    scaffold_sample_plugin, scan_local_plugins, smart_match,
+    jump_file_dialog_to_path, launch_as_admin, launch_path,
+    list_open_explorer_folders, smart_match,
     local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
-    open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
+    open_project_with, perform_window_action, preview_file, run_script_command,
     scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
     script_expects_args, script_presets, search_bookmarks, search_ide_projects,
     search_open_windows, search_system_commands, search_with_everything, substitute_script_args,
     AppEntry, BookmarkEntry, FileEntry, FileIndex, FilePreview, GitProject, GrepMatch, IdeProject,
-    LocalPlugin, LocalPluginsScanResult, ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptFilterResult,
-    ScriptPreset, ScriptRunResult,
+    QuickUtilityResult, ScriptPreset, ScriptRunResult,
     SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
-#[cfg(not(target_os = "macos"))]
-use flinx_launcher::show_windows_notification;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -70,28 +55,12 @@ fn default_quick_switch_shortcut() -> String {
     "Ctrl+G".to_string()
 }
 
-fn default_selection_shortcut() -> String {
-    "Alt+Shift+A".into()
-}
-
-fn default_ocr_shortcut() -> String {
-    "Alt+Shift+O".into()
-}
-
-fn default_qr_shortcut() -> String {
-    "Alt+Shift+Q".into()
-}
-
 fn default_paste_stack_shortcut() -> String {
     if cfg!(target_os = "macos") { "Command+Shift+B" } else { "Alt+Shift+V" }.into()
 }
 
 fn default_true() -> bool {
     true
-}
-
-fn default_expander_prefix() -> String {
-    ";".to_string()
 }
 
 fn default_panel_opacity() -> u8 {
@@ -114,12 +83,6 @@ pub struct ShortcutConfig {
     pub quick_switch: String,
     #[serde(default = "default_paste_stack_shortcut")]
     pub paste_stack: String,
-    #[serde(default = "default_selection_shortcut")]
-    pub selection: String,
-    #[serde(default = "default_ocr_shortcut")]
-    pub ocr: String,
-    #[serde(default = "default_qr_shortcut")]
-    pub qr: String,
 }
 
 impl Default for ShortcutConfig {
@@ -129,26 +92,8 @@ impl Default for ShortcutConfig {
             clipboard: if cfg!(target_os = "macos") { "Command+Shift+V" } else { "Alt+V" }.into(),
             quick_switch: default_quick_switch_shortcut(),
             paste_stack: default_paste_stack_shortcut(),
-            selection: default_selection_shortcut(),
-            ocr: default_ocr_shortcut(),
-            qr: default_qr_shortcut(),
         }
     }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WebDavConfig {
-    pub url: String,
-    pub username: String,
-    pub password: String,
-    #[serde(default)]
-    pub passphrase: String,
-    #[serde(default)]
-    pub auto_sync: bool,
-    #[serde(default)]
-    pub last_sync_at: Option<i64>,
-    #[serde(default)]
-    pub last_sync_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,12 +114,6 @@ pub struct FlinxSettings {
     pub privacy_mask: bool,
     #[serde(default = "default_web_search_engines")]
     pub web_search_engines: Vec<WebSearchEngine>,
-    #[serde(default)]
-    pub webdav: WebDavConfig,
-    #[serde(default = "default_true")]
-    pub text_expander_enabled: bool,
-    #[serde(default = "default_expander_prefix")]
-    pub text_expander_prefix: String,
     #[serde(default = "default_panel_opacity")]
     pub panel_opacity: u8,
     #[serde(default = "default_true")]
@@ -231,9 +170,6 @@ impl Default for FlinxSettings {
             theme: default_theme(),
             privacy_mask: false,
             web_search_engines: default_web_search_engines(),
-            webdav: WebDavConfig::default(),
-            text_expander_enabled: true,
-            text_expander_prefix: default_expander_prefix(),
             panel_opacity: default_panel_opacity(),
             auto_check_updates: true,
             update_mirror: String::new(),
@@ -257,24 +193,19 @@ struct PasteStackState {
     items: VecDeque<PasteStackItem>,
 }
 
+impl PasteStackState {
+    pub(crate) fn snapshot(&self) -> PasteStackSnapshot {
+        PasteStackSnapshot {
+            recording: self.recording,
+            items: self.items.iter().cloned().collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasteStackSnapshot {
     pub recording: bool,
     pub items: Vec<PasteStackItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActiveTimerState {
-    pub id: u64,
-    pub label: String,
-    pub ends_at_ms: i64,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct CachedPlugin {
-    pub plugin: LocalPlugin,
-    pub pinyin_full: String,
-    pub pinyin_initials: String,
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +213,7 @@ pub(crate) struct CachedScript {
     pub script: ScriptCommand,
     pub pinyin_full: String,
     pub pinyin_initials: String,
-    pub live_query: bool,
+    pub expects_args: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -299,13 +230,11 @@ struct AppState {
     ignore_hash: Arc<Mutex<Option<String>>>,
     images_dir: Arc<ImageCache>,
     file_cache_path: PathBuf,
-    pub plugins_dir: PathBuf,
     portable_mode: bool,
     apps_cache: Mutex<Vec<AppEntry>>,
     projects_cache: Mutex<Vec<GitProject>>,
     ide_projects_cache: Mutex<Vec<IdeProject>>,
     bookmarks_cache: Mutex<Vec<BookmarkEntry>>,
-    plugins_cache: RwLock<Vec<CachedPlugin>>,
     scripts_cache: RwLock<Vec<CachedScript>>,
     snippets_cache: RwLock<Vec<CachedSnippet>>,
     file_index: Arc<FileIndex>,
@@ -313,27 +242,8 @@ struct AppState {
     shortcut_conflicts: Mutex<Vec<String>>,
     last_dialog_hwnd: Arc<Mutex<Option<isize>>>,
     paste_stack: Arc<Mutex<PasteStackState>>,
-    active_timer: Arc<Mutex<Option<ActiveTimerState>>>,
-    timer_seq: Arc<AtomicU64>,
-    expander_config: Arc<RwLock<ExpanderConfig>>,
-    auto_sync_seq: Arc<AtomicU64>,
     latest_update: Mutex<Option<updater::UpdateCheckResult>>,
     update_installing: AtomicBool,
-}
-
-fn build_cached_plugins(plugins: &[LocalPlugin]) -> Vec<CachedPlugin> {
-    plugins
-        .iter()
-        .cloned()
-        .map(|plugin| {
-            let (pinyin_full, pinyin_initials) = compute_pinyin(&plugin.title);
-            CachedPlugin {
-                plugin,
-                pinyin_full,
-                pinyin_initials,
-            }
-        })
-        .collect()
 }
 
 fn build_cached_scripts(scripts: Vec<ScriptCommand>) -> Vec<CachedScript> {
@@ -341,12 +251,12 @@ fn build_cached_scripts(scripts: Vec<ScriptCommand>) -> Vec<CachedScript> {
         .into_iter()
         .map(|script| {
             let (pinyin_full, pinyin_initials) = compute_pinyin(&script.title);
-            let live_query = script_expects_args(&script.script);
+            let expects_args = script_expects_args(&script.script);
             CachedScript {
                 script,
                 pinyin_full,
                 pinyin_initials,
-                live_query,
+                expects_args,
             }
         })
         .collect()
@@ -369,27 +279,6 @@ fn build_cached_snippets(snippets: Vec<Snippet>) -> Vec<CachedSnippet> {
 }
 
 impl AppState {
-    pub(crate) fn refresh_plugins_cache(&self) -> LocalPluginsScanResult {
-        let scan = scan_local_plugins(&self.plugins_dir);
-        let cached = build_cached_plugins(&scan.plugins);
-        if let Ok(mut guard) = self.plugins_cache.write() {
-            *guard = cached;
-        }
-        scan
-    }
-
-    pub(crate) fn find_cached_plugin(&self, plugin_id: &str) -> Option<LocalPlugin> {
-        if let Ok(guard) = self.plugins_cache.read() {
-            if let Some(found) = guard.iter().find(|p| p.plugin.id == plugin_id) {
-                return Some(found.plugin.clone());
-            }
-        }
-        self.refresh_plugins_cache()
-            .plugins
-            .into_iter()
-            .find(|p| p.id == plugin_id)
-    }
-
     pub(crate) fn refresh_scripts_cache(&self) {
         let raw = self
             .db
@@ -435,13 +324,10 @@ struct AppStatus {
     theme: String,
     privacy_mask: bool,
     panel_opacity: u8,
-    text_expander_enabled: bool,
     shortcuts: ShortcutConfig,
     paste_stack_count: usize,
     paste_stack_recording: bool,
-    active_timer: Option<ActiveTimerState>,
     active_file_dialog: bool,
-    webdav_last_sync_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -466,16 +352,11 @@ struct ScoredScript {
     matched_indices: Vec<usize>,
     args: Option<String>,
     rendered_preview: Option<String>,
-    source: String,
-    plugin_id: Option<String>,
-    live_query: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 struct LauncherSearchResult {
     utilities: Vec<QuickUtilityResult>,
-    ports: Vec<PortInfo>,
-    processes: Vec<ProcessEntry>,
     snippets: Vec<ScoredSnippet>,
     scripts: Vec<ScoredScript>,
     apps: Vec<AppEntry>,
@@ -484,20 +365,12 @@ struct LauncherSearchResult {
     bookmarks: Vec<BookmarkEntry>,
     windows: Vec<WindowEntry>,
     system_commands: Vec<SystemCommandEntry>,
-    timer_spec: Option<ParsedTimerSpec>,
     files: Vec<FileEntry>,
     grep_matches: Vec<GrepMatch>,
     web_match: Option<WebSearchMatch>,
     indexed_files: usize,
     indexing_files: bool,
     active_file_dialog: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct WebDavPullResponse {
-    summary: SyncImportSummary,
-    encrypted: bool,
-    remote_exported_at: i64,
 }
 
 fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> FlinxSettings {
@@ -555,20 +428,6 @@ fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> 
         {
             cfg.web_search_engines = v;
         }
-        if let Some(v) = all
-            .get("webdav")
-            .and_then(|s| serde_json::from_str::<WebDavConfig>(s).ok())
-        {
-            cfg.webdav = v;
-        }
-        if let Some(v) = all.get("text_expander_enabled") {
-            cfg.text_expander_enabled = v == "1" || v == "true";
-        }
-        if let Some(v) = all.get("text_expander_prefix") {
-            if !v.trim().is_empty() {
-                cfg.text_expander_prefix = v.trim().to_string();
-            }
-        }
         if let Some(v) = all.get("panel_opacity").and_then(|s| s.parse::<u8>().ok()) {
             cfg.panel_opacity = v.clamp(70, 100);
         }
@@ -586,82 +445,6 @@ fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> 
         }
     }
     cfg
-}
-
-fn sync_expander_config(
-    db: &Arc<Mutex<FlinxDb>>,
-    settings: &Arc<Mutex<FlinxSettings>>,
-    expander_config: &Arc<RwLock<ExpanderConfig>>,
-) {
-    let (enabled, prefix, ignored_apps) = settings
-        .lock()
-        .map(|s| {
-            (
-                s.text_expander_enabled,
-                s.text_expander_prefix.clone(),
-                s.ignored_apps.clone(),
-            )
-        })
-        .unwrap_or_else(|_| (true, ";".to_string(), Vec::new()));
-
-    let entries: Vec<ExpanderEntry> = db
-        .lock()
-        .ok()
-        .and_then(|d| d.list_snippets(None).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|s| {
-            let kw = s.keyword?.trim().to_string();
-            if kw.is_empty() {
-                None
-            } else {
-                Some(ExpanderEntry {
-                    id: s.id,
-                    keyword: kw,
-                    body: s.body,
-                })
-            }
-        })
-        .collect();
-
-    if let Ok(mut guard) = expander_config.write() {
-        guard.enabled = enabled;
-        guard.prefix = prefix;
-        guard.ignored_apps = ignored_apps;
-        guard.entries = entries;
-    }
-}
-
-fn schedule_debounced_auto_sync(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let should_sync = state
-        .settings
-        .lock()
-        .map(|s| s.webdav.auto_sync && !s.webdav.url.trim().is_empty())
-        .unwrap_or(false);
-    if !should_sync {
-        return;
-    }
-    let seq = state.auto_sync_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let app_handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(4));
-        let st = app_handle.state::<AppState>();
-        if st.auto_sync_seq.load(Ordering::SeqCst) != seq {
-            return; // superseded by newer edit
-        }
-        let cfg = match st.settings.lock() {
-            Ok(s) => s.webdav.clone(),
-            Err(_) => return,
-        };
-        if !cfg.auto_sync || cfg.url.trim().is_empty() {
-            return;
-        }
-        let app_async = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = perform_webdav_push(&app_async, cfg).await;
-        });
-    });
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -841,8 +624,19 @@ fn spawn_clipboard_watcher(
         let mut last_hash = String::new();
         #[cfg(target_os = "macos")]
         let mut previous_change = macos::change();
+        #[cfg(target_os = "windows")]
+        let mut previous_seq: Option<u32> = None;
         loop {
             std::thread::sleep(Duration::from_millis(350));
+
+            #[cfg(target_os = "windows")]
+            let current_seq = {
+                let seq = flinx_clipboard::clipboard_sequence_number();
+                if seq != 0 && previous_seq == Some(seq) {
+                    continue;
+                }
+                seq
+            };
 
             #[cfg(target_os = "macos")]
             let source_app = {
@@ -856,7 +650,14 @@ fn spawn_clipboard_watcher(
                 }
                 Some(source)
             };
-            let Ok(Some(captured)) = read_system_clipboard() else {
+            let Ok(captured_opt) = read_system_clipboard() else {
+                continue;
+            };
+            #[cfg(target_os = "windows")]
+            if current_seq != 0 {
+                previous_seq = Some(current_seq);
+            }
+            let Some(captured) = captured_opt else {
                 continue;
             };
 
@@ -991,7 +792,7 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
         .lock()
         .map(|v| v.clone())
         .unwrap_or_default();
-    let (theme, privacy_mask, panel_opacity, text_expander_enabled, shortcuts, webdav_status) = state
+    let (theme, privacy_mask, panel_opacity, shortcuts) = state
         .settings
         .lock()
         .map(|s| {
@@ -999,9 +800,7 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
                 s.theme.clone(),
                 s.privacy_mask,
                 s.panel_opacity,
-                s.text_expander_enabled,
                 s.shortcuts.clone(),
-                s.webdav.last_sync_status.clone(),
             )
         })
         .unwrap_or_else(|_| {
@@ -1009,9 +808,7 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
                 "dark".to_string(),
                 false,
                 95,
-                true,
                 ShortcutConfig::default(),
-                None,
             )
         });
     let (paste_stack_count, paste_stack_recording) = state
@@ -1019,7 +816,6 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
         .lock()
         .map(|ps| (ps.items.len(), ps.recording))
         .unwrap_or((0, false));
-    let active_timer = state.active_timer.lock().ok().and_then(|t| t.clone());
     let active_file_dialog = state
         .last_dialog_hwnd
         .lock()
@@ -1045,21 +841,16 @@ fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> Result<AppStatu
         theme,
         privacy_mask,
         panel_opacity,
-        text_expander_enabled,
         shortcuts,
         paste_stack_count,
         paste_stack_recording,
-        active_timer,
         active_file_dialog,
-        webdav_last_sync_status: webdav_status,
     })
 }
 
 #[tauri::command]
 fn hide_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    hide_main_window(&app);
 }
 
 #[tauri::command]
@@ -1070,27 +861,19 @@ fn get_settings(app: AppHandle, state: State<'_, AppState>) -> Result<FlinxSetti
     Ok(cfg)
 }
 
-// These values are owned by the clipboard and sync commands, not the settings draft.
+// These values are owned by the clipboard commands, not the settings draft.
 fn merge_runtime_fields(next: &mut FlinxSettings, current: &FlinxSettings) {
     next.privacy_mask = current.privacy_mask;
-    next.webdav.last_sync_at = current.webdav.last_sync_at;
-    next.webdav.last_sync_status = current.webdav.last_sync_status.clone();
 }
 
 #[test]
-fn settings_draft_preserves_live_privacy_and_sync_status() {
+fn settings_draft_preserves_live_privacy_mask() {
     let mut current = FlinxSettings::default();
     let mut draft = current.clone();
     current.privacy_mask = true;
-    current.webdav.last_sync_at = Some(42);
-    current.webdav.last_sync_status = Some("uploaded".into());
-    draft.webdav.auto_sync = true;
     draft.theme = "light".into();
     merge_runtime_fields(&mut draft, &current);
     assert!(draft.privacy_mask);
-    assert_eq!(draft.webdav.last_sync_at, Some(42));
-    assert_eq!(draft.webdav.last_sync_status.as_deref(), Some("uploaded"));
-    assert!(draft.webdav.auto_sync);
     assert_eq!(draft.theme, "light");
 }
 
@@ -1107,11 +890,6 @@ fn save_settings(
     if !matches!(next.theme.as_str(), "dark" | "light" | "system") {
         next.theme = "dark".to_string();
     }
-    if next.text_expander_prefix.trim().is_empty() {
-        next.text_expander_prefix = ";".to_string();
-    } else {
-        next.text_expander_prefix = next.text_expander_prefix.trim().to_string();
-    }
     next.update_mirror = updater::sanitize_mirror_prefix(&next.update_mirror);
 
     let autostart = app.autolaunch();
@@ -1120,88 +898,66 @@ fn save_settings(
             .map_err(|e| format!("无法修改开机启动设置: {e}"))?;
     }
 
-    {
+    let roots_changed = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut current = state.settings.lock().map_err(|e| e.to_string())?;
+        let roots_changed = current.workspace_roots != next.workspace_roots;
         merge_runtime_fields(&mut next, &current);
-        db.set_setting("max_history", &next.max_history.to_string())
-            .map_err(|e| e.to_string())?;
-        db.set_setting("image_cache_max_mb", &next.image_cache_max_mb.to_string())
-            .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "ignored_apps",
-            &serde_json::to_string(&next.ignored_apps).map_err(|e| e.to_string())?,
-        )
+
+        let max_history = next.max_history.to_string();
+        let image_cache_max_mb = next.image_cache_max_mb.to_string();
+        let ignored_apps = serde_json::to_string(&next.ignored_apps).map_err(|e| e.to_string())?;
+        let workspace_roots =
+            serde_json::to_string(&next.workspace_roots).map_err(|e| e.to_string())?;
+        let custom_redact_rules =
+            serde_json::to_string(&next.custom_redact_rules).map_err(|e| e.to_string())?;
+        let shortcuts = serde_json::to_string(&next.shortcuts).map_err(|e| e.to_string())?;
+        let web_search_engines =
+            serde_json::to_string(&next.web_search_engines).map_err(|e| e.to_string())?;
+        let panel_opacity = next.panel_opacity.to_string();
+
+        db.set_settings_batch(&[
+            ("max_history", &max_history),
+            ("image_cache_max_mb", &image_cache_max_mb),
+            ("ignored_apps", &ignored_apps),
+            ("workspace_roots", &workspace_roots),
+            ("custom_redact_rules", &custom_redact_rules),
+            ("shortcuts", &shortcuts),
+            ("theme", &next.theme),
+            ("web_search_engines", &web_search_engines),
+            ("panel_opacity", &panel_opacity),
+            (
+                "auto_check_updates",
+                if next.auto_check_updates { "1" } else { "0" },
+            ),
+            ("update_mirror", &next.update_mirror),
+            (
+                "everything_enabled",
+                if next.everything_enabled { "1" } else { "0" },
+            ),
+            ("everything_cli_path", next.everything_cli_path.trim()),
+        ])
         .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "workspace_roots",
-            &serde_json::to_string(&next.workspace_roots).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "custom_redact_rules",
-            &serde_json::to_string(&next.custom_redact_rules).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "shortcuts",
-            &serde_json::to_string(&next.shortcuts).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting("theme", &next.theme)
-            .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "web_search_engines",
-            &serde_json::to_string(&next.web_search_engines).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "webdav",
-            &serde_json::to_string(&next.webdav).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "text_expander_enabled",
-            if next.text_expander_enabled { "1" } else { "0" },
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting("text_expander_prefix", &next.text_expander_prefix)
-            .map_err(|e| e.to_string())?;
-        db.set_setting("panel_opacity", &next.panel_opacity.to_string())
-            .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "auto_check_updates",
-            if next.auto_check_updates { "1" } else { "0" },
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting("update_mirror", &next.update_mirror)
-            .map_err(|e| e.to_string())?;
-        db.set_setting(
-            "everything_enabled",
-            if next.everything_enabled { "1" } else { "0" },
-        )
-        .map_err(|e| e.to_string())?;
-        db.set_setting("everything_cli_path", next.everything_cli_path.trim())
-            .map_err(|e| e.to_string())?;
+
         *current = next.clone();
         drop(current);
         state
             .images_dir
             .enforce_limit(&db, image_cache_max_bytes(next.image_cache_max_mb));
-    }
+        roots_changed
+    };
 
     let conflicts = apply_shortcuts(&app, &next.shortcuts);
     if let Ok(mut cg) = state.shortcut_conflicts.lock() {
         *cg = conflicts.clone();
     }
 
-    let projects = scan_git_projects(&next.workspace_roots);
-    if let Ok(mut pcache) = state.projects_cache.lock() {
-        *pcache = projects;
+    if roots_changed {
+        let projects = scan_git_projects(&next.workspace_roots);
+        if let Ok(mut pcache) = state.projects_cache.lock() {
+            *pcache = projects;
+        }
     }
-
-    sync_expander_config(&state.db, &state.settings, &state.expander_config);
-    schedule_debounced_auto_sync(&app);
 
     Ok(SaveSettingsResponse {
         settings: next,
@@ -1359,12 +1115,6 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
         #[cfg(windows)]
         ("对话框跳转", cfg.quick_switch.trim(), "quick_switch"),
         ("顺序粘贴栈", cfg.paste_stack.trim(), "paste_stack"),
-        #[cfg(windows)]
-        ("划词动作", cfg.selection.trim(), "selection"),
-        #[cfg(windows)]
-        ("截图识别", cfg.ocr.trim(), "ocr"),
-        #[cfg(windows)]
-        ("二维码识别", cfg.qr.trim(), "qr"),
     ];
 
     for (label, raw, action) in entries {
@@ -1379,8 +1129,6 @@ fn apply_shortcuts(app: &AppHandle, cfg: &ShortcutConfig) -> Vec<String> {
                         match action_str.as_str() {
                             "launcher" => toggle_or_switch_window(app, "launcher"),
                             "clipboard" => show_main_window(app, Some("clipboard")),
-                            #[cfg(windows)]
-                            "selection" | "ocr" | "qr" => quick_actions::hotkey(app, action),
                             "quick_switch" => handle_quick_switch_hotkey(app),
                             "paste_stack" => {
                                 if let Err(message) = pop_and_paste_stack_internal(app) {
@@ -1421,7 +1169,6 @@ pub fn run() {
             let db_path = data_dir.join("flinx.db");
             let images_dir = data_dir.join("images");
             let file_cache_path = data_dir.join("file_index.cache");
-            let plugins_dir = data_dir.join("plugins");
             std::fs::create_dir_all(&images_dir)?;
 
             let db = FlinxDb::open(&db_path)?;
@@ -1436,7 +1183,6 @@ pub fn run() {
             let initial_projects = scan_git_projects(&initial_settings.workspace_roots);
             let initial_ide_projects = scan_ide_recent_projects();
             let initial_bookmarks = scan_browser_bookmarks();
-            let initial_plugins = build_cached_plugins(&scan_local_plugins(&plugins_dir).plugins);
             let initial_scripts = build_cached_scripts(db.list_scripts().unwrap_or_default());
             let initial_snippets = build_cached_snippets(db.list_snippets(None).unwrap_or_default());
 
@@ -1455,8 +1201,6 @@ pub fn run() {
             let settings_arc = Arc::new(Mutex::new(initial_settings));
             let ignore_hash = Arc::new(Mutex::new(None));
             let paste_stack = Arc::new(Mutex::new(PasteStackState::default()));
-            let expander_config = Arc::new(RwLock::new(ExpanderConfig::default()));
-            sync_expander_config(&db_arc, &settings_arc, &expander_config);
 
             app.manage(AppState {
                 db: Arc::clone(&db_arc),
@@ -1464,13 +1208,11 @@ pub fn run() {
                 ignore_hash: Arc::clone(&ignore_hash),
                 images_dir: images_dir.clone(),
                 file_cache_path,
-                plugins_dir,
                 portable_mode,
                 apps_cache: Mutex::new(initial_apps),
                 projects_cache: Mutex::new(initial_projects),
                 ide_projects_cache: Mutex::new(initial_ide_projects),
                 bookmarks_cache: Mutex::new(initial_bookmarks),
-                plugins_cache: RwLock::new(initial_plugins),
                 scripts_cache: RwLock::new(initial_scripts),
                 snippets_cache: RwLock::new(initial_snippets),
                 file_index,
@@ -1478,10 +1220,6 @@ pub fn run() {
                 shortcut_conflicts: Mutex::new(conflicts),
                 last_dialog_hwnd: Arc::new(Mutex::new(None)),
                 paste_stack: Arc::clone(&paste_stack),
-                active_timer: Arc::new(Mutex::new(None)),
-                timer_seq: Arc::new(AtomicU64::new(0)),
-                expander_config: Arc::clone(&expander_config),
-                auto_sync_seq: Arc::new(AtomicU64::new(0)),
                 latest_update: Mutex::new(None),
                 update_installing: AtomicBool::new(false),
             });
@@ -1518,18 +1256,6 @@ pub fn run() {
                 Arc::clone(&ignore_hash),
                 Arc::clone(&paste_stack),
                 images_dir,
-            );
-
-            // Start Direction B Global Text Expander hook (respects settings & password manager ignore list)
-            let db_for_exp = Arc::clone(&db_arc);
-            start_text_expander(
-                expander_config,
-                ignore_hash,
-                Arc::new(move |snip_id, _kw| {
-                    if let Ok(d) = db_for_exp.lock() {
-                        let _ = d.increment_snippet_usage(snip_id);
-                    }
-                }),
             );
 
             setup_tray(app.handle())?;
@@ -1571,10 +1297,6 @@ pub fn run() {
             get_settings,
             save_settings,
             set_privacy_mask,
-            export_backup_file,
-            import_backup_file,
-            webdav_push_sync,
-            webdav_pull_sync,
             list_clipboard,
             set_clipboard_tag,
             list_clipboard_tags,
@@ -1592,11 +1314,6 @@ pub fn run() {
             paste_clipboard_item,
             copy_text,
             redact_preview,
-            detect_transforms,
-            apply_transform,
-            transform_clipboard,
-            tool_clipboard_text,
-            copy_qr_image,
             generate_uuid,
             current_timestamp,
             generate_strong_password,
@@ -1605,8 +1322,6 @@ pub fn run() {
             open_ide_workspace,
             run_window_action,
             run_system_command,
-            start_countdown_timer,
-            cancel_countdown_timer,
             jump_to_file_dialog,
             get_script_presets,
             launcher_query,
@@ -1617,8 +1332,6 @@ pub fn run() {
             open_in_vscode,
             open_file_entry,
             open_git_project,
-            list_ports,
-            kill_port_process,
             list_snippets,
             upsert_snippet,
             delete_snippet,
@@ -1627,19 +1340,8 @@ pub fn run() {
             upsert_script,
             delete_script,
             execute_script,
-            run_script_filter,
-            run_plugin_script,
-            run_plugin_script_filter,
-            list_local_plugins,
-            create_sample_plugin,
-            open_plugins_dir,
             inspect_clipboard_image,
-            #[cfg(windows)]
-            quick_actions::recognize_image,
-            #[cfg(windows)]
-            quick_actions::capture_screen_quick_action,
             preview_local_file,
-            file_actions::file_action,
             reveal_in_explorer,
             check_for_updates,
             get_cached_update,

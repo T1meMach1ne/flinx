@@ -5,26 +5,17 @@ pub mod everything;
 pub mod file_index;
 pub mod grep;
 pub mod math;
-pub mod plugins;
 pub mod preview;
-pub mod script_filter;
 pub mod system_ops;
 
 pub use everything::{parse_everything_lines, resolve_everything_cli, search_with_everything};
-pub use file_index::{scan_quick_files, FileIndex, IndexedFile};
+pub use file_index::{FileIndex, IndexedFile};
 #[cfg(test)]
 pub(crate) use file_index::{browse_directory_path, direct_path};
 pub use grep::{grep_in_roots, GrepMatch};
 pub use math::eval_math_expression;
 pub(crate) use math::format_number;
-pub use plugins::{
-    load_local_plugins, scaffold_sample_plugin, scan_local_plugins, LocalPlugin,
-    LocalPluginsScanResult, PluginLoadError, PluginLoadErrorKind, PluginManifest,
-};
 pub use preview::preview_file;
-pub use script_filter::{
-    execute_script_filter, parse_script_filter_output, ScriptFilterItem, ScriptFilterResult,
-};
 pub use system_ops::{
     extract_file_icon_data_url, launch_as_admin, launch_path, open_path_in_terminal,
     open_project_with, scan_git_projects, scan_installed_apps,
@@ -44,20 +35,16 @@ pub use sources::{
 pub use windows_integration::{
     activate_window, builtin_system_commands, execute_system_command,
     get_foreground_hwnd_and_class, is_file_dialog_hwnd, jump_file_dialog_to_path,
-    list_open_explorer_folders, list_open_windows, parse_timer_query, perform_window_action,
-    search_open_windows, search_system_commands, show_windows_notification, ParsedTimerSpec,
-    SystemCommandEntry, WindowEntry,
+    list_open_explorer_folders, list_open_windows, perform_window_action,
+    search_open_windows, search_system_commands, SystemCommandEntry, WindowEntry,
 };
 
 use chrono::{Local, Utc};
-use netstat2::{get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
 use pinyin::ToPinyin;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::path::Path;
 use std::process::Command;
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -67,8 +54,6 @@ pub enum LauncherError {
     Io(#[from] std::io::Error),
     #[error("Process error: {0}")]
     Process(String),
-    #[error("Network inspection error: {0}")]
-    Network(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,42 +147,28 @@ pub struct WebSearchMatch {
     pub url: String,
 }
 
+const DEFAULT_WEB_SEARCH_ENGINES: &[(&str, &str, &str)] = &[
+    ("gh", "GitHub", "https://github.com/search?q={query}"),
+    ("g", "Google", "https://www.google.com/search?q={query}"),
+    ("bd", "百度", "https://www.baidu.com/s?wd={query}"),
+    ("npm", "npm", "https://www.npmjs.com/search?q={query}"),
+    ("crates", "crates.io", "https://crates.io/search?q={query}"),
+    ("mdn", "MDN", "https://developer.mozilla.org/en-US/search?q={query}"),
+];
+
 pub fn default_web_search_engines() -> Vec<WebSearchEngine> {
-    vec![
-        WebSearchEngine {
-            keyword: "gh".to_string(),
-            name: "GitHub".to_string(),
-            url_template: "https://github.com/search?q={query}".to_string(),
-        },
-        WebSearchEngine {
-            keyword: "g".to_string(),
-            name: "Google".to_string(),
-            url_template: "https://www.google.com/search?q={query}".to_string(),
-        },
-        WebSearchEngine {
-            keyword: "bd".to_string(),
-            name: "百度".to_string(),
-            url_template: "https://www.baidu.com/s?wd={query}".to_string(),
-        },
-        WebSearchEngine {
-            keyword: "npm".to_string(),
-            name: "npm".to_string(),
-            url_template: "https://www.npmjs.com/search?q={query}".to_string(),
-        },
-        WebSearchEngine {
-            keyword: "crates".to_string(),
-            name: "crates.io".to_string(),
-            url_template: "https://crates.io/search?q={query}".to_string(),
-        },
-        WebSearchEngine {
-            keyword: "mdn".to_string(),
-            name: "MDN".to_string(),
-            url_template: "https://developer.mozilla.org/en-US/search?q={query}".to_string(),
-        },
-    ]
+    DEFAULT_WEB_SEARCH_ENGINES
+        .iter()
+        .map(|&(keyword, name, url_template)| WebSearchEngine {
+            keyword: keyword.to_string(),
+            name: name.to_string(),
+            url_template: url_template.to_string(),
+        })
+        .collect()
 }
 
 fn percent_encode_query(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -205,7 +176,9 @@ fn percent_encode_query(input: &str) -> String {
         } else if b == b' ' {
             out.push('+');
         } else {
-            out.push_str(&format!("%{:02X}", b));
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
         }
     }
     out
@@ -233,29 +206,6 @@ pub fn match_web_search_keyword(
         query: rest_trimmed.to_string(),
         url,
     })
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PortInfo {
-    pub port: u16,
-    pub protocol: String,
-    pub local_addr: String,
-    pub pid: u32,
-    pub process_name: String,
-    pub memory_mb: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProcessEntry {
-    pub pid: u32,
-    pub name: String,
-    pub memory_mb: f64,
-    pub exe_path: Option<String>,
-    pub cmd_preview: Option<String>,
-    #[serde(default)]
-    pub score: i32,
-    #[serde(default)]
-    pub matched_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,115 +304,40 @@ pub fn compute_pinyin(text: &str) -> (String, String) {
     (full, initials)
 }
 
-/// Smart fuzzy matcher supporting exact, prefix, Chinese Pinyin initials (`wx` -> `微信`),
-/// full Pinyin (`weixin` -> `微信`), English word initials (`vsc` -> `Visual Studio Code`),
-/// aliases (`calc` -> `计算器`), substring, and ordered fuzzy subsequence with highlight indices.
-pub fn smart_match(
-    query: &str,
-    name: &str,
-    pinyin_full: &str,
-    pinyin_initials: &str,
-    aliases: &str,
-) -> Option<MatchResult> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Some(MatchResult {
-            score: 0,
-            matched_indices: Vec::new(),
-        });
+fn match_aliases(aliases: &str, q: &str) -> Option<MatchResult> {
+    if aliases.is_empty() {
+        return None;
     }
-
-    let name_chars: Vec<char> = name.chars().collect();
-    let lower_chars: Vec<char> = name_chars
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-    let lower_name: String = lower_chars.iter().collect();
-    let q_chars: Vec<char> = q.chars().collect();
-
-    // 1. Exact match on name
-    if lower_name == q {
-        return Some(MatchResult {
-            score: 1200,
-            matched_indices: (0..name_chars.len()).collect(),
-        });
-    }
-
-    // 2. Prefix match on name
-    if lower_name.starts_with(&q) {
-        return Some(MatchResult {
-            score: 1050 - ((name_chars.len() as i32 - q_chars.len() as i32) * 3).min(180),
-            matched_indices: (0..q_chars.len()).collect(),
-        });
-    }
-
-    // 3. Exact or prefix match on Chinese Pinyin initials (e.g. "wx" -> "微信", "jsq" -> "计算器")
-    if !pinyin_initials.is_empty() {
-        if pinyin_initials == q {
-            return Some(MatchResult {
-                score: 1020,
-                matched_indices: map_pinyin_initial_indices(&name_chars, q_chars.len()),
-            });
+    let q_is_ascii = q.is_ascii();
+    let qb = q.as_bytes();
+    for alias in aliases.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let a_trimmed = alias.trim();
+        if a_trimmed.is_empty() {
+            continue;
         }
-        if pinyin_initials.starts_with(&q) {
-            return Some(MatchResult {
-                score: 940 - ((pinyin_initials.len() as i32 - q.len() as i32) * 4).min(120),
-                matched_indices: map_pinyin_initial_indices(&name_chars, q_chars.len()),
-            });
-        }
-    }
-
-    // 4. Full Pinyin prefix or match (e.g. "weixin" -> "微信")
-    if !pinyin_full.is_empty() {
-        if pinyin_full == q {
-            return Some(MatchResult {
-                score: 1000,
-                matched_indices: (0..name_chars.len()).collect(),
-            });
-        }
-        if pinyin_full.starts_with(&q) {
-            return Some(MatchResult {
-                score: 910 - ((pinyin_full.len() as i32 - q.len() as i32) * 2).min(140),
-                matched_indices: map_pinyin_full_indices(&name_chars, &q),
-            });
-        }
-    }
-
-    // 5. Word-boundary initials (e.g. "vsc" -> "Visual Studio Code", "wt" -> "Windows Terminal")
-    let mut word_initials = Vec::new();
-    let mut word_start_indices = Vec::new();
-    let mut in_word = false;
-    for (idx, &ch) in name_chars.iter().enumerate() {
-        let is_alnum = ch.is_alphanumeric();
-        let is_camel = in_word && ch.is_uppercase();
-        if (is_alnum && !in_word) || is_camel {
-            word_initials.push(ch.to_lowercase().next().unwrap_or(ch));
-            word_start_indices.push(idx);
-        }
-        in_word = is_alnum;
-    }
-    let initials_str: String = word_initials.iter().collect();
-    if !initials_str.is_empty() && initials_str.starts_with(&q) {
-        return Some(MatchResult {
-            score: 880 - ((initials_str.len() as i32 - q_chars.len() as i32) * 5).min(100),
-            matched_indices: word_start_indices.into_iter().take(q_chars.len()).collect(),
-        });
-    }
-
-    // 6. Alias exact / prefix match (e.g. "calc" -> "计算器", "wechat" -> "微信")
-    if !aliases.is_empty() {
-        for alias in aliases.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
-            let a = alias.trim().to_lowercase();
-            if a.is_empty() {
-                continue;
+        if q_is_ascii && a_trimmed.is_ascii() {
+            let ab = a_trimmed.as_bytes();
+            if ab.len() == qb.len() && ab.eq_ignore_ascii_case(qb) {
+                return Some(MatchResult {
+                    score: 980,
+                    matched_indices: Vec::new(),
+                });
             }
+            if ab.len() > qb.len() && ab[..qb.len()].eq_ignore_ascii_case(qb) {
+                return Some(MatchResult {
+                    score: 860 - ((ab.len() as i32 - qb.len() as i32) * 4).min(120),
+                    matched_indices: Vec::new(),
+                });
+            }
+        } else {
+            let a = a_trimmed.to_lowercase();
             if a == q {
                 return Some(MatchResult {
                     score: 980,
                     matched_indices: Vec::new(),
                 });
             }
-            if a.starts_with(&q) {
+            if a.starts_with(q) {
                 return Some(MatchResult {
                     score: 860 - ((a.len() as i32 - q.len() as i32) * 4).min(120),
                     matched_indices: Vec::new(),
@@ -470,47 +345,166 @@ pub fn smart_match(
             }
         }
     }
+    None
+}
+
+trait MatchUnit: Copy + PartialEq {
+    fn to_lower(self) -> Self;
+    fn is_alnum(self) -> bool;
+    fn is_upper(self) -> bool;
+}
+
+impl MatchUnit for u8 {
+    #[inline]
+    fn to_lower(self) -> Self { self.to_ascii_lowercase() }
+    #[inline]
+    fn is_alnum(self) -> bool { self.is_ascii_alphanumeric() }
+    #[inline]
+    fn is_upper(self) -> bool { self.is_ascii_uppercase() }
+}
+
+impl MatchUnit for char {
+    #[inline]
+    fn to_lower(self) -> Self { self.to_lowercase().next().unwrap_or(self) }
+    #[inline]
+    fn is_alnum(self) -> bool { self.is_alphanumeric() }
+    #[inline]
+    fn is_upper(self) -> bool { self.is_uppercase() }
+}
+
+fn find_ci<U: MatchUnit>(haystack: &[U], lower_needle: &[U]) -> Option<usize> {
+    if lower_needle.is_empty() {
+        return Some(0);
+    }
+    if lower_needle.len() > haystack.len() {
+        return None;
+    }
+    let first = lower_needle[0];
+    let rest = &lower_needle[1..];
+    for i in 0..=(haystack.len() - lower_needle.len()) {
+        if haystack[i].to_lower() == first
+            && haystack[i + 1..i + lower_needle.len()]
+                .iter()
+                .zip(rest.iter())
+                .all(|(&h, &n)| h.to_lower() == n)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn smart_match_slice<U: MatchUnit>(
+    name_units: &[U],
+    q_units: &[U],
+    q: &str,
+    meta: (&str, &str, &str),
+    map_initials: impl FnOnce(usize) -> Vec<usize>,
+    map_full: impl FnOnce() -> Vec<usize>,
+) -> Option<MatchResult> {
+    let (pinyin_full, pinyin_initials, aliases) = meta;
+    let nlen = name_units.len();
+    let qlen = q_units.len();
+
+    // 1. Exact match on name
+    if nlen == qlen && name_units.iter().zip(q_units).all(|(&a, &b)| a.to_lower() == b) {
+        return Some(MatchResult { score: 1200, matched_indices: (0..nlen).collect() });
+    }
+
+    // 2. Prefix match on name
+    if nlen > qlen && name_units[..qlen].iter().zip(q_units).all(|(&a, &b)| a.to_lower() == b) {
+        return Some(MatchResult {
+            score: 1050 - ((nlen as i32 - qlen as i32) * 3).min(180),
+            matched_indices: (0..qlen).collect(),
+        });
+    }
+
+    // 3. Pinyin initials
+    if !pinyin_initials.is_empty() {
+        if pinyin_initials == q {
+            return Some(MatchResult { score: 1020, matched_indices: map_initials(qlen) });
+        }
+        if pinyin_initials.starts_with(q) {
+            return Some(MatchResult {
+                score: 940 - ((pinyin_initials.len() as i32 - q.len() as i32) * 4).min(120),
+                matched_indices: map_initials(qlen),
+            });
+        }
+    }
+
+    // 4. Full Pinyin
+    if !pinyin_full.is_empty() {
+        if pinyin_full == q {
+            return Some(MatchResult { score: 1000, matched_indices: (0..nlen).collect() });
+        }
+        if pinyin_full.starts_with(q) {
+            return Some(MatchResult {
+                score: 910 - ((pinyin_full.len() as i32 - q.len() as i32) * 2).min(140),
+                matched_indices: map_full(),
+            });
+        }
+    }
+
+    // 5. Word-boundary initials (streaming, zero intermediate allocations)
+    let mut matched_indices = Vec::with_capacity(qlen);
+    let mut total_initials = 0usize;
+    let mut prefix_ok = true;
+    let mut in_word = false;
+    for (idx, &u) in name_units.iter().enumerate() {
+        let is_alnum = u.is_alnum();
+        if (is_alnum && !in_word) || (in_word && u.is_upper()) {
+            if total_initials < qlen {
+                if u.to_lower() == q_units[total_initials] {
+                    matched_indices.push(idx);
+                } else {
+                    prefix_ok = false;
+                    break;
+                }
+            }
+            total_initials += 1;
+        }
+        in_word = is_alnum;
+    }
+    if prefix_ok && total_initials >= qlen {
+        return Some(MatchResult {
+            score: 880 - ((total_initials as i32 - qlen as i32) * 5).min(100),
+            matched_indices,
+        });
+    }
+
+    // 6. Alias exact / prefix match
+    if let Some(res) = match_aliases(aliases, q) {
+        return Some(res);
+    }
 
     // 7. Substring match on name (word-start preferred)
-    if let Some(byte_pos) = lower_name.find(&q) {
-        let char_pos = lower_name[..byte_pos].chars().count();
-        let prev_is_sep = char_pos == 0 || !lower_chars[char_pos - 1].is_alphanumeric();
-        let base = if prev_is_sep { 800 } else { 640 };
-        let indices = (char_pos..char_pos + q_chars.len()).collect();
+    if let Some(pos) = find_ci(name_units, q_units) {
+        let base = if pos == 0 || !name_units[pos - 1].is_alnum() { 800 } else { 640 };
         return Some(MatchResult {
-            score: base - (char_pos as i32 * 4).min(160) - (name_chars.len() as i32 * 2).min(80),
-            matched_indices: indices,
+            score: base - (pos as i32 * 4).min(160) - (nlen as i32 * 2).min(80),
+            matched_indices: (pos..pos + qlen).collect(),
         });
     }
 
-    // 8. Substring inside full Pinyin or Pinyin initials (e.g. "yinyue" in "网易云音乐")
-    if !pinyin_initials.is_empty() && pinyin_initials.contains(&q) {
-        return Some(MatchResult {
-            score: 680,
-            matched_indices: Vec::new(),
-        });
+    // 8. Substring inside full Pinyin or Pinyin initials
+    if !pinyin_initials.is_empty() && pinyin_initials.contains(q) {
+        return Some(MatchResult { score: 680, matched_indices: Vec::new() });
     }
-    if !pinyin_full.is_empty() && pinyin_full.contains(&q) {
-        return Some(MatchResult {
-            score: 620,
-            matched_indices: Vec::new(),
-        });
+    if !pinyin_full.is_empty() && pinyin_full.contains(q) {
+        return Some(MatchResult { score: 620, matched_indices: Vec::new() });
     }
 
     // 9. Ordered subsequence fuzzy match on name
     let mut score = 420i32;
-    let mut indices = Vec::with_capacity(q_chars.len());
+    let mut indices = Vec::with_capacity(qlen);
     let mut search_from = 0usize;
     let mut last_idx: Option<usize> = None;
-    for &qc in &q_chars {
-        let mut found = None;
-        for (i, &nc) in lower_chars.iter().enumerate().skip(search_from) {
-            if nc == qc {
-                found = Some(i);
-                break;
-            }
-        }
-        let idx = found?;
+    for &qc in q_units {
+        let idx = name_units
+            .iter()
+            .enumerate()
+            .skip(search_from)
+            .find_map(|(i, &nc)| (nc.to_lower() == qc).then_some(i))?;
         if let Some(prev) = last_idx {
             if idx == prev + 1 {
                 score += 24;
@@ -525,10 +519,61 @@ pub fn smart_match(
         search_from = idx + 1;
     }
 
-    Some(MatchResult {
-        score: score.max(50),
-        matched_indices: indices,
-    })
+    Some(MatchResult { score: score.max(50), matched_indices: indices })
+}
+
+fn map_ascii_alnum_indices(name_bytes: &[u8], count: usize) -> Vec<usize> {
+    name_bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &b)| b.is_ascii_alphanumeric().then_some(idx))
+        .take(count)
+        .collect()
+}
+
+/// Smart fuzzy matcher supporting exact, prefix, Chinese Pinyin initials (`wx` -> `微信`),
+/// full Pinyin (`weixin` -> `微信`), English word initials (`vsc` -> `Visual Studio Code`),
+/// aliases (`calc` -> `计算器`), substring, and ordered fuzzy subsequence with highlight indices.
+pub fn smart_match(
+    query: &str,
+    name: &str,
+    pinyin_full: &str,
+    pinyin_initials: &str,
+    aliases: &str,
+) -> Option<MatchResult> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(MatchResult { score: 0, matched_indices: Vec::new() });
+    }
+    let q = if trimmed.is_ascii() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_lowercase()
+    };
+
+    if name.is_ascii() && q.is_ascii() {
+        let nb = name.as_bytes();
+        let qb = q.as_bytes();
+        return smart_match_slice(
+            nb,
+            qb,
+            &q,
+            (pinyin_full, pinyin_initials, aliases),
+            |count| map_ascii_alnum_indices(nb, count),
+            || map_ascii_alnum_indices(nb, qb.len()),
+        );
+    }
+
+    let name_chars: Vec<char> = name.chars().collect();
+    let q_chars: Vec<char> = q.chars().collect();
+    smart_match_slice(
+        &name_chars,
+        &q_chars,
+        &q,
+        (pinyin_full, pinyin_initials, aliases),
+        |count| map_pinyin_initial_indices(&name_chars, count),
+        || map_pinyin_full_indices(&name_chars, &q),
+    )
 }
 
 fn map_pinyin_initial_indices(name_chars: &[char], count: usize) -> Vec<usize> {
@@ -561,11 +606,6 @@ fn map_pinyin_full_indices(name_chars: &[char], query: &str) -> Vec<usize> {
         }
     }
     out
-}
-
-pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    let (py_full, py_init) = compute_pinyin(candidate);
-    smart_match(query, candidate, &py_full, &py_init, "").map(|m| m.score)
 }
 
 pub fn generate_uuid_v4() -> QuickUtilityResult {
@@ -732,221 +772,40 @@ fn parse_color_query(q: &str) -> Option<QuickUtilityResult> {
 }
 
 pub fn expand_snippet_template(body: &str, clipboard_text: Option<&str>) -> String {
-    let now = Local::now();
-    let mut out = body
-        .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
-        .replace("{{time}}", &now.format("%H:%M:%S").to_string())
-        .replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string())
-        .replace("{{uuid}}", &Uuid::new_v4().to_string());
-
+    if !body.contains("{{") {
+        return body.to_string();
+    }
+    let mut out = body.to_string();
+    if out.contains("{{date}}") || out.contains("{{time}}") || out.contains("{{datetime}}") {
+        let now = Local::now();
+        if out.contains("{{date}}") {
+            out = out.replace("{{date}}", &now.format("%Y-%m-%d").to_string());
+        }
+        if out.contains("{{time}}") {
+            out = out.replace("{{time}}", &now.format("%H:%M:%S").to_string());
+        }
+        if out.contains("{{datetime}}") {
+            out = out.replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string());
+        }
+    }
+    if out.contains("{{uuid}}") {
+        out = out.replace("{{uuid}}", &Uuid::new_v4().to_string());
+    }
     if out.contains("{{clipboard}}") {
         out = out.replace("{{clipboard}}", clipboard_text.unwrap_or(""));
     }
     out
 }
 
-// ---- Port Inspector & Process Killer ----
-
-pub fn list_listening_ports(filter: Option<&str>) -> Result<Vec<PortInfo>, LauncherError> {
-    let af_flags = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
-    let proto_flags = ProtocolFlags::TCP | ProtocolFlags::UDP;
-    let sockets = get_sockets_info(af_flags, proto_flags)
-        .map_err(|e| LauncherError::Network(format!("{e:?}")))?;
-
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-
-    let filter_str = filter
-        .map(|s| s.trim().trim_start_matches(':').to_lowercase())
-        .unwrap_or_default();
-
-    let mut seen = HashSet::new();
-    let mut results = Vec::new();
-
-    for si in sockets {
-        let (protocol, local_addr, port, is_listen) = match si.protocol_socket_info {
-            ProtocolSocketInfo::Tcp(tcp) => (
-                "TCP",
-                tcp.local_addr.to_string(),
-                tcp.local_port,
-                tcp.state == TcpState::Listen,
-            ),
-            ProtocolSocketInfo::Udp(udp) => (
-                "UDP",
-                udp.local_addr.to_string(),
-                udp.local_port,
-                true,
-            ),
-        };
-
-        if !is_listen {
-            continue;
-        }
-
-        let pid = si.associated_pids.first().copied().unwrap_or(0);
-        if pid == 0 {
-            continue;
-        }
-
-        if !seen.insert((protocol, port, pid)) {
-            continue;
-        }
-
-        let (process_name, memory_mb) = sys
-            .process(Pid::from_u32(pid))
-            .map(|p| {
-                (
-                    p.name().to_string_lossy().to_string(),
-                    (p.memory() as f64) / (1024.0 * 1024.0),
-                )
-            })
-            .unwrap_or_else(|| ("unknown".to_string(), 0.0));
-
-        if !filter_str.is_empty() {
-            let port_str = port.to_string();
-            let pid_str = pid.to_string();
-            let proc_lower = process_name.to_lowercase();
-            if !port_str.contains(&filter_str)
-                && !pid_str.contains(&filter_str)
-                && !proc_lower.contains(&filter_str)
-            {
-                continue;
-            }
-        }
-
-        results.push(PortInfo {
-            port,
-            protocol: protocol.to_string(),
-            local_addr,
-            pid,
-            process_name,
-            memory_mb: (memory_mb * 10.0).round() / 10.0,
-        });
-    }
-
-    results.sort_by_key(|p| (p.port, p.pid));
-    results.truncate(80);
-    Ok(results)
-}
-
-pub fn kill_process_by_pid(pid: u32, expected_name: &str) -> Result<String, LauncherError> {
-    if pid == 0 || pid == std::process::id() {
-        return Err(LauncherError::Process("拒绝终止系统或 Flinx 自身进程".to_string()));
-    }
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    let proc_info = sys
-        .process(Pid::from_u32(pid))
-        .ok_or_else(|| LauncherError::Process(format!("未找到 PID {pid}")))?;
-    let name = proc_info.name().to_string_lossy().to_string();
-    if expected_name.is_empty() || !name.eq_ignore_ascii_case(expected_name) {
-        return Err(LauncherError::Process("进程信息已变化，请刷新后重试".into()));
-    }
-    if proc_info.kill() {
-        Ok(format!("已终止 {name} (PID {pid})"))
-    } else {
-        Err(LauncherError::Process(format!(
-            "无法终止 {name} (PID {pid})，可能需要管理员权限"
-        )))
-    }
-}
-
-pub fn list_processes(filter: Option<&str>, limit: usize) -> Vec<ProcessEntry> {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-
-    let self_pid = std::process::id();
-    let q = filter.map(|s| s.trim()).unwrap_or("");
-    let q_lower = q.to_lowercase();
-
-    let mut out = Vec::new();
-    for (pid, proc_info) in sys.processes() {
-        let pid_u32 = pid.as_u32();
-        if pid_u32 == 0 || pid_u32 == 4 || pid_u32 == self_pid {
-            continue;
-        }
-        let name = proc_info.name().to_string_lossy().to_string();
-        if name.is_empty() {
-            continue;
-        }
-        let memory_mb =
-            (((proc_info.memory() as f64) / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
-        let exe_path = proc_info.exe().map(|p| p.to_string_lossy().to_string());
-        let cmd_args: Vec<String> = proc_info
-            .cmd()
-            .iter()
-            .skip(1)
-            .take(6)
-            .map(|a| a.to_string_lossy().to_string())
-            .filter(|a| !a.is_empty())
-            .collect();
-        let cmd_preview = if cmd_args.is_empty() {
-            None
-        } else {
-            let joined = cmd_args.join(" ");
-            let trimmed: String = joined.chars().take(140).collect();
-            Some(trimmed)
-        };
-
-        let (score, matched_indices) = if q.is_empty() {
-            (0, Vec::new())
-        } else {
-            let pid_str = pid_u32.to_string();
-            let (py_full, py_init) = compute_pinyin(&name);
-            if pid_str == q_lower {
-                (1200, Vec::new())
-            } else if let Some(m) = smart_match(q, &name, &py_full, &py_init, "") {
-                (m.score, m.matched_indices)
-            } else if pid_str.contains(&q_lower) {
-                (700, Vec::new())
-            } else if cmd_preview
-                .as_deref()
-                .is_some_and(|c| c.to_lowercase().contains(&q_lower))
-            {
-                (520, Vec::new())
-            } else if exe_path
-                .as_deref()
-                .is_some_and(|p| p.to_lowercase().contains(&q_lower))
-            {
-                (420, Vec::new())
-            } else {
-                continue;
-            }
-        };
-
-        out.push(ProcessEntry {
-            pid: pid_u32,
-            name,
-            memory_mb,
-            exe_path,
-            cmd_preview,
-            score,
-            matched_indices,
-        });
-    }
-
-    if q.is_empty() {
-        out.sort_by(|a, b| {
-            b.memory_mb
-                .total_cmp(&a.memory_mb)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-    } else {
-        out.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| b.memory_mb.total_cmp(&a.memory_mb))
-        });
-    }
-    out.truncate(limit);
-    out
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+        let (py_full, py_init) = compute_pinyin(candidate);
+        smart_match(query, candidate, &py_full, &py_init, "").map(|m| m.score)
+    }
 
     #[test]
     fn file_filters_and_ranking() {
@@ -1040,9 +899,6 @@ mod tests {
         assert_eq!(eval_math_expression("-10 + (20 / 4)"), Some(-5.0));
         assert_eq!(eval_math_expression("10 / 0"), None);
         assert_eq!(eval_math_expression("((1+2)"), None);
-
-        let ports = list_listening_ports(None).expect("list ports");
-        assert!(!ports.is_empty());
 
         let apps = scan_installed_apps();
         assert!(!apps.is_empty());
@@ -1138,18 +994,7 @@ mod tests {
             "q='' a='' s=''"
         );
         let presets = script_presets();
-        assert!(presets.iter().any(|p| p.keyword == "ssh" && p.mode == "script_filter"));
-        assert!(presets.iter().any(|p| p.keyword == "gitb" && p.mode == "script_filter"));
-        assert!(presets.iter().any(|p| p.keyword == "dockerps" && p.mode == "script_filter"));
-
-        // 6. Timer query parsing (including Unicode safety) & system commands search
-        let t = parse_timer_query("timer 15m 喝水").expect("timer parse");
-        assert_eq!(t.seconds, 900);
-        assert_eq!(t.label, "喝水");
-        // Must not panic on Unicode characters whose lowercase expands in UTF-8 byte length
-        let t_uni = parse_timer_query("TIMER 5m İstanbul").expect("unicode timer");
-        assert_eq!(t_uni.seconds, 300);
-        assert_eq!(t_uni.label, "İstanbul");
+        assert!(presets.iter().any(|p| p.keyword == "ping" && p.mode == "text"));
 
         // Sensible Unix timestamp bounds (reject 0000123456)
         assert!(evaluate_smart_converters("0000123456").is_empty());
@@ -1171,14 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_processes_and_previews_files_safely() {
-        // Process listing returns live system processes sorted by memory descending
-        let procs = list_processes(None, 15);
-        assert!(!procs.is_empty());
-        assert!(procs.windows(2).all(|w| w[0].memory_mb >= w[1].memory_mb));
-        let self_pid = std::process::id();
-        assert!(procs.iter().all(|p| p.pid != self_pid && p.pid != 0));
-
+    fn previews_files_safely() {
         // File & directory preview (text, truncation, binary, dir)
         let dir = std::env::temp_dir().join(format!("flinx_preview_{}", Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
