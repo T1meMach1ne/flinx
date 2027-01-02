@@ -117,7 +117,7 @@ export function resolveLauncherKeyIntent(
     (e.altKey && e.key === "ArrowLeft") ||
     (primary && e.key === "Backspace")
   ) {
-    const up = parentDirectoryQuery(ctx.query);
+    const up = parentDirectoryQuery(ctx.query, ctx.isMac);
     if (up) {
       return { type: "navigate_parent_dir", nextQuery: up };
     }
@@ -128,7 +128,10 @@ export function resolveLauncherKeyIntent(
   if (e.key === "ArrowRight" && !e.altKey && !primary && !e.metaKey) {
     const drillPath = getDrillablePath(ctx.activeItem);
     if (drillPath && ctx.atInputEnd) {
-      return { type: "drill_into_dir", nextQuery: directoryQuery(drillPath) };
+      return {
+        type: "drill_into_dir",
+        nextQuery: directoryQuery(drillPath, ctx.isMac),
+      };
     }
   }
 

@@ -201,7 +201,7 @@ describe("resolveLauncherKeyIntent", () => {
     ).toEqual({ type: "execute_index", index: 2, secondary: true });
   });
 
-  it("uses Command and Digit codes on macOS", () => {
+  it("uses Command, Digit codes, and POSIX paths on macOS", () => {
     expect(
       resolveLauncherKeyIntent(
         makeEvent({ key: "k", metaKey: true }),
@@ -215,5 +215,35 @@ describe("resolveLauncherKeyIntent", () => {
         makeCtx({ isMac: true, itemCount: 3 })
       )
     ).toEqual({ type: "execute_index", index: 0, secondary: false });
+
+    expect(
+      resolveLauncherKeyIntent(
+        makeEvent({ key: "ArrowLeft", altKey: true }),
+        makeCtx({ isMac: true, query: "/Users/demo/projects/flinx/" })
+      )
+    ).toEqual({
+      type: "navigate_parent_dir",
+      nextQuery: "/Users/demo/projects/",
+    });
+
+    expect(
+      resolveLauncherKeyIntent(
+        makeEvent({ key: "ArrowRight" }),
+        makeCtx({
+          isMac: true,
+          activeItem: {
+            ...sampleDirItem,
+            data: {
+              ...sampleDirItem.data,
+              path: "/Users/demo/projects/flinx",
+              parent: "/Users/demo/projects",
+            },
+          },
+        })
+      )
+    ).toEqual({
+      type: "drill_into_dir",
+      nextQuery: "/Users/demo/projects/flinx/",
+    });
   });
 });
