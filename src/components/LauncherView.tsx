@@ -1,4 +1,4 @@
-import { isMac, primary, primaryPressed, directoryQuery } from "../platform";
+import { isMac, primary } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
@@ -11,39 +11,25 @@ import {
   ChevronRight,
   Clock,
   Code2,
-  Columns2,
-  Copy,
   CornerDownLeft,
-  Edit3,
-  ExternalLink,
   Eye,
   File,
   FileCode2,
   Folder,
   FolderGit2,
-  FolderInput,
-  FolderOpen,
   Globe,
-  Hash,
-  ScanText,
-  ScanQrCode,
   KeyRound,
-  Maximize2,
   MoreHorizontal,
   Network,
-  Pin,
   Plus,
   Power,
   RefreshCw,
   Send,
-  Shield,
   Skull,
   Sparkles,
   Terminal,
   Timer,
-  Trash2,
   Wifi,
-  X,
 } from "lucide-react";
 import type {
   FilePreview,
@@ -57,10 +43,12 @@ import type {
   Snippet,
 } from "../types/flinx";
 
-import { type Tool, toolLabels, webAddress } from "./textCommands";
 import { ActionMenu } from "./launcher/ActionMenu";
+import { buildItemActions } from "./launcher/buildItemActions";
+import { buildLauncherItems } from "./launcher/buildItems";
 import { CommandCheatsheet } from "./launcher/CommandCheatsheet";
 import { isCheatsheetQuery } from "./launcher/cheatsheetData";
+import { resolveLauncherKeyIntent } from "./launcher/keyboardRouter";
 import { ScriptFormDrawer, SnippetFormDrawer } from "./launcher/InlineEditorDrawers";
 import { ScriptFilterPanel } from "./launcher/ScriptFilterPanel";
 import {
@@ -74,9 +62,6 @@ import {
 } from "./launcher/helpers";
 import { PreviewPane } from "./launcher/PreviewPane";
 import {
-  BUILTIN_COMMANDS,
-  TEXT_ACTIONS,
-  type ContextAction,
   type LauncherViewProps,
   type UnifiedItem,
 } from "./launcher/types";
@@ -203,318 +188,18 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     }
   }, [onNotify]);
 
-  const items: UnifiedItem[] = useMemo(() => {
-    const list: UnifiedItem[] = [];
-    const q = query.trim().toLowerCase();
-
-    if (lastGenerated && !q) {
-      list.push({
-        kind: "utility",
-        id: `gen-${lastGenerated.value}`,
-        section: "即时结果",
-        score: 9999,
-        data: lastGenerated,
-      });
-    }
-
-    if (data) {
-      for (const hit of data.grep_matches ?? []) {
-        list.push({
-          kind: "grep",
-          id: `grep-${hit.path}-${hit.line_number}-${hit.match_start}`,
-          section: "代码全文检索",
-          score: 1200,
-          data: hit,
-        });
-      }
-      if (data.timer_spec) {
-        list.push({
-          kind: "timer",
-          id: `timer-${data.timer_spec.seconds}-${data.timer_spec.label}`,
-          section: "番茄钟与倒计时",
-          score: 9700,
-          data: data.timer_spec,
-        });
-      }
-
-      if (data.web_match) {
-        list.push({
-          kind: "web",
-          id: `web-kw-${data.web_match.keyword}-${data.web_match.query}`,
-          section: "快捷网页搜索",
-          score: 9500,
-          engineName: data.web_match.engine_name,
-          query: data.web_match.query,
-          url: data.web_match.url,
-        });
-      }
-
-      for (let i = 0; i < data.utilities.length; i++) {
-        list.push({
-          kind: "utility",
-          id: `util-${i}-${data.utilities[i].value.slice(0, 24)}`,
-          section: "即时计算与智能换算",
-          score: 9000 - i,
-          data: data.utilities[i],
-        });
-      }
-
-      const activePorts = data.ports.length > 0 ? data.ports : showAllPorts ? manualPorts : [];
-      for (const p of activePorts.slice(0, 15)) {
-        list.push({
-          kind: "port",
-          id: `port-${p.protocol}-${p.port}-${p.pid}`,
-          section: "本地监听端口",
-          score: 8000,
-          data: p,
-        });
-      }
-
-      for (const proc of data.processes ?? []) {
-        list.push({
-          kind: "process",
-          id: `proc-${proc.pid}`,
-          section: q === "ps" || q === "proc" || q === "kill" ? "进程内存排行 (按占用降序)" : "匹配进程",
-          score: 7900 + (proc.score ?? 0),
-          data: proc,
-        });
-      }
-
-      if (q) {
-        const ranked: UnifiedItem[] = [];
-        for (const w of data.windows ?? []) {
-          ranked.push({
-            kind: "window",
-            id: `win-${w.hwnd}`,
-            section: q === "w" || q.startsWith("w ") || q.startsWith("win") ? "当前打开窗口" : "最佳匹配",
-            score: w.score ?? 500,
-            data: w,
-          });
-        }
-        for (const sc of data.system_commands ?? []) {
-          ranked.push({
-            kind: "syscmd",
-            id: `sys-${sc.id}`,
-            section: "最佳匹配",
-            score: sc.score ?? 400,
-            data: sc,
-          });
-        }
-        for (const app of data.apps) {
-          ranked.push({
-            kind: "app",
-            id: `app-${app.path}`,
-            section: "最佳匹配",
-            score: app.score ?? 0,
-            data: app,
-          });
-        }
-        for (const ide of data.ide_projects ?? []) {
-          ranked.push({
-            kind: "ide",
-            id: `ide-${ide.ide}-${ide.path}`,
-            section: q === "p" || q.startsWith("p ") || q.startsWith("ide") ? "IDE 最近项目" : "最佳匹配",
-            score: ide.score ?? 0,
-            data: ide,
-          });
-        }
-        for (const proj of data.projects) {
-          ranked.push({
-            kind: "project",
-            id: `proj-${proj.path}`,
-            section: "最佳匹配",
-            score: proj.score ?? 0,
-            data: proj,
-          });
-        }
-        for (const bm of data.bookmarks ?? []) {
-          ranked.push({
-            kind: "bookmark",
-            id: `bm-${bm.url}`,
-            section: q === "bm" || q.startsWith("bm ") ? "浏览器书签" : "最佳匹配",
-            score: bm.score ?? 0,
-            data: bm,
-          });
-        }
-        for (const f of data.files ?? []) {
-          ranked.push({
-            kind: "file",
-            id: `file-${f.path}`,
-            section: (isMac ? q.startsWith("/") || q.startsWith("~/") : /^[a-z]:[\\/]/i.test(q)) ? "目录浏览" : "最佳匹配",
-            score: f.score ?? 0,
-            data: f,
-          });
-        }
-        for (const s of data.snippets) {
-          ranked.push({
-            kind: "snippet",
-            id: `snip-${s.id}`,
-            section: "最佳匹配",
-            score: s.score ?? 0,
-            data: s,
-          });
-        }
-        for (const sc of data.scripts ?? []) {
-          ranked.push({
-            kind: "script",
-            id:
-              sc.source === "plugin"
-                ? `plugin-${sc.plugin_id ?? sc.title}`
-                : `script-${sc.id}`,
-            section: "最佳匹配",
-            score: sc.score ?? 0,
-            data: sc,
-          });
-        }
-        ranked.sort((a, b) => b.score - a.score);
-        list.push(...ranked.slice(0, (isMac ? q.startsWith("/") || q.startsWith("~/") : /^[a-z]:[\\/]/i.test(q)) ? 80 : 22));
-      } else {
-        for (const app of data.apps) {
-          list.push({
-            kind: "app",
-            id: `app-${app.path}`,
-            section: "常用应用",
-            score: app.score ?? 0,
-            data: app,
-          });
-        }
-        for (const ide of (data.ide_projects ?? []).slice(0, 4)) {
-          list.push({
-            kind: "ide",
-            id: `ide-${ide.ide}-${ide.path}`,
-            section: "IDE 最近项目",
-            score: ide.score ?? 0,
-            data: ide,
-          });
-        }
-        for (const proj of data.projects) {
-          list.push({
-            kind: "project",
-            id: `proj-${proj.path}`,
-            section: "Git 工作区",
-            score: proj.score ?? 0,
-            data: proj,
-          });
-        }
-        for (const sc of data.scripts ?? []) {
-          list.push({
-            kind: "script",
-            id:
-              sc.source === "plugin"
-                ? `plugin-${sc.plugin_id ?? sc.title}`
-                : `script-${sc.id}`,
-            section: sc.source === "plugin" ? "本地插件" : "自定义脚本",
-            score: sc.score ?? 0,
-            data: sc,
-          });
-        }
-        for (const s of data.snippets) {
-          list.push({
-            kind: "snippet",
-            id: `snip-${s.id}`,
-            section: "快捷片段",
-            score: s.score ?? 0,
-            data: s,
-          });
-        }
-      }
-    }
-
-    const isSpecializedPrefix =
-      (isMac ? q.startsWith("/") || q.startsWith("~/") : q === "w" || q.startsWith("w ")) ||
-      q === "ps" ||
-      q.startsWith("ps ") ||
-      q === "proc" ||
-      q.startsWith("proc ") ||
-      q === "kill" ||
-      q.startsWith("kill ") ||
-      q === "bm" ||
-      q.startsWith("bm ") ||
-      q === "p" ||
-      q.startsWith("p ") ||
-      q.startsWith("grep ") ||
-      q.startsWith("f ") ||
-      q.startsWith("file ") ||
-      /^[a-z]:/i.test(q);
-
-    if (!isSpecializedPrefix) {
-      const words = q.split(/\s+/);
-      const matches = (title: string, keywords: string) => {
-        const haystack = (title + " " + keywords).toLowerCase();
-        return words.every(word => haystack.includes(word));
-      };
-      if (q.length >= 2) {
-        const actions: UnifiedItem[] = [];
-        for (const [transform, title, keywords] of TEXT_ACTIONS) {
-          if (!matches(title, keywords + " 剪贴板 转换 clip")) continue;
-          actions.push({
-            kind: "builtin", id: "transform-" + transform, section: "剪贴板动作", score: 100,
-            data: { id: transform, transform, title, keywords, subtitle: "当前剪贴板文本", icon: "transform" },
-          });
-        }
-        const explicit = ["json", "base64", "b64", "url", "sha256", "trim", "clip", "剪贴板", "转换", "去重", "空行", "uniq", "dedup"];
-        if (words.some(word => explicit.includes(word)) ||
-            actions.some(item => item.kind === "builtin" && item.data.title.toLowerCase() === q)) {
-          list.unshift(...actions);
-        } else {
-          list.push(...actions);
-        }
-      }
-      const address = data?.files.some(file => file.name.toLowerCase() === q) ? null : webAddress(query);
-      const commands: [Tool, string[]][] = [
-        ["sql", ["sql", "格式化sql", "sql格式化"]],
-        ["regex", ["regex", "regexp", "正则", "正则测试"]],
-        ["validate", ["json校验", "json验证", "jsoncheck", "校验json"]],
-        ["generate", ["qr", "qrcode", "二维码", "生成二维码"]],
-      ];
-      for (const [tool, aliases] of commands) {
-        if (!aliases.includes(q.replace(/\s+/g, "")) && !(address && tool === "generate")) continue;
-        list.unshift({ kind: "builtin", id: "tool-" + tool, section: "快捷动作", score: 110,
-          data: { id: tool, title: toolLabels[tool], tool, url: address ?? undefined, subtitle: address ?? "文本工具", keywords: "", icon: "transform" } });
-      }
-      if (address) list.unshift({ kind: "builtin", id: "open-link", section: "快捷动作", score: 120,
-        data: { id: "open-link", title: "打开链接", url: address, subtitle: address, keywords: "", icon: "transform" } });
-      const matchedBuiltins = BUILTIN_COMMANDS.filter(cmd => matches(cmd.title, cmd.keywords));
-      for (const cmd of matchedBuiltins.slice(0, q ? 3 : 5)) {
-        list.push({
-          kind: "builtin",
-          id: `builtin-${cmd.id}`,
-          section: "内置命令",
-          score: 100,
-          data: cmd,
-        });
-      }
-    }
-
-    if (
-      q.length >= 2 &&
-      !isSpecializedPrefix &&
-      !data?.web_match &&
-      (data?.utilities.length ?? 0) === 0
-    ) {
-      const encoded = encodeURIComponent(query.trim());
-      list.push({
-        kind: "web",
-        id: `web-google-${q}`,
-        section: "网页搜索",
-        score: 10,
-        engineName: "Google",
-        query: query.trim(),
-        url: `https://www.google.com/search?q=${encoded}`,
-      });
-      list.push({
-        kind: "web",
-        id: `web-github-${q}`,
-        section: "网页搜索",
-        score: 9,
-        engineName: "GitHub",
-        query: query.trim(),
-        url: `https://github.com/search?q=${encoded}`,
-      });
-    }
-
-    return list;
-  }, [data, query, showAllPorts, manualPorts, lastGenerated]);
+  const items: UnifiedItem[] = useMemo(
+    () =>
+      buildLauncherItems({
+        data,
+        query,
+        showAllPorts,
+        manualPorts,
+        lastGenerated,
+        isMac,
+      }),
+    [data, query, showAllPorts, manualPorts, lastGenerated]
+  );
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -819,575 +504,43 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
     ]
   );
 
-  // Build Right-Click / Ctrl+K Context Actions for any item
-  const allActionsForItem = useCallback(
-    (item: UnifiedItem): ContextAction[] => {
-      switch (item.kind) {
-        case "window":
-          return [
-            {
-              id: "activate",
-              label: "切换并激活窗口",
-              shortcut: "Enter",
-              icon: AppWindow,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "topmost",
-              label: item.data.is_topmost ? "取消窗口置顶" : "置顶窗口 (Always on Top)",
-              shortcut: "Shift+Enter",
-              icon: Pin,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "left",
-              label: "贴靠左半屏",
-              icon: Columns2,
-              run: async () => {
-                const msg = await invoke<string>("run_window_action", {
-                  hwnd: item.data.hwnd,
-                  action: "left",
-                });
-                onNotify(msg);
-              },
-            },
-            {
-              id: "right",
-              label: "贴靠右半屏",
-              icon: Columns2,
-              run: async () => {
-                const msg = await invoke<string>("run_window_action", {
-                  hwnd: item.data.hwnd,
-                  action: "right",
-                });
-                onNotify(msg);
-              },
-            },
-            {
-              id: "center",
-              label: "居中 80% 尺寸",
-              icon: Maximize2,
-              run: async () => {
-                const msg = await invoke<string>("run_window_action", {
-                  hwnd: item.data.hwnd,
-                  action: "center",
-                });
-                onNotify(msg);
-              },
-            },
-            {
-              id: "maximize",
-              label: "最大化窗口",
-              icon: Maximize2,
-              run: async () => {
-                const msg = await invoke<string>("run_window_action", {
-                  hwnd: item.data.hwnd,
-                  action: "maximize",
-                });
-                onNotify(msg);
-              },
-            },
-            {
-              id: "close",
-              label: "关闭窗口",
-              danger: true,
-              icon: X,
-              run: async () => {
-                const msg = await invoke<string>("run_window_action", {
-                  hwnd: item.data.hwnd,
-                  action: "close",
-                });
-                onNotify(msg);
-                fetchLauncher();
-              },
-            },
-            {
-              id: "kill",
-              label: `强制结束进程 (${item.data.process_name})`,
-              danger: true,
-              icon: Skull,
-              run: () => setPendingKill({ name: item.data.process_name, pid: item.data.pid }),
-            },
-          ];
-
-        case "file": {
-          const actions: ContextAction[] = [
-            {
-              id: "open",
-              label: item.data.is_dir ? "打开文件夹" : "打开文件",
-              shortcut: "Enter",
-              icon: ExternalLink,
-              run: async () => {
-                await invoke("open_file_entry", {
-                  path: item.data.path,
-                  reveal: false,
-                  query: query.trim() || null,
-                });
-              },
-            },
-            {
-              id: "quick_switch",
-              label: "发送路径至活动文件对话框",
-              shortcut: "Ctrl+G",
-              icon: Send,
-              run: () => jumpPathToDialog(item.data.path),
-            },
-          ];
-          const { name, path, parent, is_dir } = item.data;
-          if (!is_dir && !isMac && /\.(png|jpe?g|webp|bmp)$/i.test(name)) {
-            actions.splice(1, 0,
-              { id: "ocr", label: "识别图片文字", icon: ScanText, run: () => onFileAction(path, "ocr") },
-              { id: "qr", label: "识别二维码", icon: ScanQrCode, run: () => onFileAction(path, "qr") }
-            );
-          } else if (!is_dir && /\.(txt|md|log|json|jsonl|csv|tsv|xml|ya?ml|toml|ini|properties|sql|html?|css|[jt]sx?|vue|rs|java|py|go|sh|ps1|c|cpp|h|cs|env)$/i.test(name)) {
-            actions.splice(1, 0, {
-              id: "text", label: "文本快捷动作", icon: FileCode2, run: () => onFileAction(path, "text"),
-            });
-          }
-          if (item.data.is_dir) {
-            actions.push({
-              id: "drill",
-              label: "在 Flinx 内浏览此目录",
-              shortcut: "→",
-              icon: FolderInput,
-              run: () => {
-                const p = directoryQuery(item.data.path);
-                onSetQuery(p);
-              },
-            });
-          }
-          actions.push(
-            {
-              id: "preview",
-              label: previewOpen ? "关闭原地预览" : "原地预览内容",
-              shortcut: `${primary}+P`,
-              icon: Eye,
-              run: () => setPreviewOpen((v) => !v),
-            },
-            {
-              id: "reveal",
-              label: "打开所在文件夹并选中",
-              shortcut: "Shift+Enter",
-              icon: FolderOpen,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "vscode",
-              label: "用 VS Code 打开",
-              icon: Code2,
-              run: async () => {
-                await invoke("open_in_vscode", { path: item.data.path });
-                onNotify(`正在用 VS Code 打开 ${item.data.name}`);
-              },
-            },
-            {
-              id: "terminal",
-              label: "在此处打开终端",
-              icon: Terminal,
-              run: async () => {
-                await invoke("open_in_terminal", { path: item.data.path });
-                onNotify(`已在终端打开所在目录`);
-              },
-            },
-            {
-              id: "copy_path",
-              label: "复制完整路径",
-              shortcut: `${primary}+Shift+C`,
-              icon: Copy,
-              run: () => copyValue(item.data.path, "路径"),
-            },
-            { id: "copy_name", label: "复制名称", icon: Copy, run: () => copyValue(name, "名称") },
-            { id: "copy_parent", label: "复制父目录路径", icon: Folder, run: () => copyValue(parent, "父目录") }
-          );
-          if (!is_dir) actions.push({
-            id: "sha256", label: "计算 SHA-256", icon: Hash, run: () => onFileAction(path, "sha256"),
-          });
-          return actions;
-        }
-
-        case "ide":
-          return [
-            {
-              id: "open_ide",
-              label: `用 ${item.data.ide_label} 打开`,
-              shortcut: "Enter",
-              icon: Code2,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "terminal",
-              label: "在终端打开",
-              shortcut: "Shift+Enter",
-              icon: Terminal,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "quick_switch",
-              label: "发送路径至文件对话框",
-              shortcut: "Ctrl+G",
-              icon: Send,
-              run: () => jumpPathToDialog(item.data.path),
-            },
-            {
-              id: "drill",
-              label: "在 Flinx 内浏览文件",
-              icon: FolderInput,
-              run: () => onSetQuery(directoryQuery(item.data.path)),
-            },
-            {
-              id: "copy_path",
-              label: "复制项目路径",
-              shortcut: `${primary}+Shift+C`,
-              icon: Copy,
-              run: () => copyValue(item.data.path, "项目路径"),
-            },
-          ];
-
-        case "bookmark":
-          return [
-            {
-              id: "open_bm",
-              label: "在浏览器中打开书签",
-              shortcut: "Enter",
-              icon: ExternalLink,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "copy_bm",
-              label: "复制书签 URL",
-              shortcut: "Shift+Enter",
-              icon: Copy,
-              run: () => executeItem(item, true),
-            },
-          ];
-
-        case "app": {
-          const actions: ContextAction[] = [
-            {
-              id: "launch",
-              label: "启动应用",
-              shortcut: "Enter",
-              icon: ExternalLink,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "admin",
-              label: "以管理员身份运行",
-              icon: Shield,
-              run: async () => {
-                await invoke("launch_app_as_admin", { path: item.data.path });
-                onNotify(`正在以管理员身份启动 ${item.data.name}`);
-              },
-            },
-          ];
-          if (!item.data.path.startsWith("ms-")) {
-            actions.push({
-              id: "reveal",
-              label: "打开文件所在位置",
-              icon: FolderOpen,
-              run: async () => {
-                await invoke("reveal_in_explorer", { path: item.data.path });
-              },
-            });
-          }
-          actions.push({
-            id: "copy_path",
-            label: "复制路径",
-            shortcut: `${primary}+Shift+C`,
-            icon: Copy,
-            run: () => copyValue(item.data.path, "路径"),
-          });
-          return actions;
-        }
-
-        case "project":
-          return [
-            {
-              id: "vscode",
-              label: "用 VS Code 打开",
-              shortcut: "Enter",
-              icon: Code2,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "cursor",
-              label: "用 Cursor 打开",
-              icon: Code2,
-              run: async () => {
-                await invoke("open_git_project", {
-                  path: item.data.path,
-                  tool: "cursor",
-                  query: query.trim() || null,
-                });
-                onNotify(`正在用 Cursor 打开 ${item.data.name}`);
-              },
-            },
-            {
-              id: "terminal",
-              label: "在终端打开",
-              shortcut: "Shift+Enter",
-              icon: Terminal,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "quick_switch",
-              label: "发送路径至文件对话框",
-              shortcut: "Ctrl+G",
-              icon: Send,
-              run: () => jumpPathToDialog(item.data.path),
-            },
-            {
-              id: "drill",
-              label: "在 Flinx 内浏览文件",
-              icon: FolderInput,
-              run: () => onSetQuery(directoryQuery(item.data.path)),
-            },
-            {
-              id: "copy_path",
-              label: "复制项目路径",
-              shortcut: `${primary}+Shift+C`,
-              icon: Copy,
-              run: () => copyValue(item.data.path, "项目路径"),
-            },
-          ];
-
-        case "snippet":
-          return [
-            {
-              id: "paste",
-              label: "展开变量并粘贴",
-              shortcut: "Enter",
-              icon: CornerDownLeft,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "copy",
-              label: "仅展开并复制",
-              shortcut: "Shift+Enter",
-              icon: Copy,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "edit",
-              label: "编辑片段",
-              icon: Edit3,
-              run: () => {
-                setEditingSnippet(item.data);
-                setShowScriptForm(false);
-                setShowSnippetForm(true);
-              },
-            },
-            {
-              id: "delete",
-              label: "删除片段",
-              danger: true,
-              icon: Trash2,
-              run: async () => {
-                await invoke("delete_snippet", { id: item.data.id });
-                onNotify(`已删除片段「${item.data.title}」`);
-                fetchLauncher();
-              },
-            },
-          ];
-
-        case "script":
-          if (item.data.source === "plugin") {
-            return [
-              {
-                id: "run_script",
-                label: "立即运行插件",
-                shortcut: "Enter",
-                icon: Terminal,
-                run: () => executeItem(item, false),
-              },
-              {
-                id: "open_plugins_dir",
-                label: "打开插件目录",
-                icon: FolderOpen,
-                run: async () => {
-                  try {
-                    const dir = await invoke<string>("open_plugins_dir");
-                    onNotify(`已打开插件目录：${dir}`);
-                  } catch (e) {
-                    onNotify(`打开插件目录失败: ${String(e)}`);
-                  }
-                },
-              },
-              {
-                id: "copy_script",
-                label: "复制脚本内容",
-                icon: Copy,
-                run: () => copyValue(item.data.script, "插件脚本"),
-              },
-            ];
-          }
-          return [
-            {
-              id: "run_script",
-              label: "立即运行脚本",
-              shortcut: "Enter",
-              icon: Terminal,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "edit_script",
-              label: "编辑脚本",
-              icon: Edit3,
-              run: () => {
-                setEditingScript(item.data);
-                setShowSnippetForm(false);
-                setShowScriptForm(true);
-              },
-            },
-            {
-              id: "copy_script",
-              label: "复制脚本内容",
-              icon: Copy,
-              run: () => copyValue(item.data.script, "脚本"),
-            },
-            {
-              id: "delete_script",
-              label: "删除脚本",
-              danger: true,
-              icon: Trash2,
-              run: async () => {
-                await invoke("delete_script", { id: item.data.id });
-                onNotify(`已删除脚本「${item.data.title}」`);
-                fetchLauncher();
-              },
-            },
-          ];
-
-        case "grep":
-          return [
-            {
-              id: "open_grep",
-              label: "打开文件",
-              shortcut: "Enter",
-              icon: ExternalLink,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "vscode_grep",
-              label: "用 VS Code 打开",
-              shortcut: "Shift+Enter",
-              icon: Code2,
-              run: () => executeItem(item, true),
-            },
-            {
-              id: "preview_grep",
-              label: previewOpen ? "关闭原地预览" : "原地预览并高亮命中行",
-              shortcut: `${primary}+P`,
-              icon: Eye,
-              run: () => setPreviewOpen((v) => !v),
-            },
-            {
-              id: "copy_grep_line",
-              label: "复制命中代码行",
-              icon: Copy,
-              run: () => copyValue(item.data.line_text, "代码行"),
-            },
-            {
-              id: "copy_grep_path",
-              label: "复制文件路径",
-              icon: Copy,
-              run: () => copyValue(`${item.data.path}:${item.data.line_number}`, "路径与行号"),
-            },
-          ];
-
-        case "port":
-          return [
-            {
-              id: "kill",
-              label: `结束进程 ${item.data.process_name}`,
-              shortcut: "Enter",
-              danger: true,
-              icon: Skull,
-              run: () => executeItem(item, false),
-            },
-            {
-              id: "copy_pid",
-              label: `复制 PID (${item.data.pid})`,
-              shortcut: "Shift+Enter",
-              icon: Copy,
-              run: () => copyValue(String(item.data.pid), "PID"),
-            },
-            {
-              id: "copy_port",
-              label: `复制端口号 (${item.data.port})`,
-              icon: Copy,
-              run: () => copyValue(String(item.data.port), "端口"),
-            },
-          ];
-
-        case "process": {
-          const actions: ContextAction[] = [
-            {
-              id: "kill",
-              label: `结束进程 ${item.data.name}`,
-              shortcut: "Enter",
-              danger: true,
-              icon: Skull,
-              run: () => executeItem(item, false),
-            },
-          ];
-          if (item.data.exe_path) {
-            actions.push(
-              {
-                id: "reveal",
-                label: "打开程序所在文件夹",
-                shortcut: "Shift+Enter",
-                icon: FolderOpen,
-                run: () => executeItem(item, true),
-              },
-              {
-                id: "copy_exe",
-                label: "复制可执行路径",
-                shortcut: `${primary}+Shift+C`,
-                icon: Copy,
-                run: () => copyValue(item.data.exe_path!, "路径"),
-              }
-            );
-          }
-          actions.push({
-            id: "copy_pid",
-            label: `复制 PID (${item.data.pid})`,
-            icon: Copy,
-            run: () => copyValue(String(item.data.pid), "PID"),
-          });
-          return actions;
-        }
-
-        case "utility":
-          return [
-            {
-              id: "copy",
-              label: "复制计算/转换结果",
-              shortcut: "Enter",
-              icon: Copy,
-              run: () => executeItem(item, false),
-            },
-          ];
-
-        default:
-          return [
-            {
-              id: "run",
-              label: "执行",
-              shortcut: "Enter",
-              icon: CornerDownLeft,
-              run: () => executeItem(item, false),
-            },
-          ];
-      }
-    },
-    [copyValue, executeItem, fetchLauncher, jumpPathToDialog, onNotify, onSetQuery, onFileAction, previewOpen, query]
+  const getActionsForItem = useCallback(
+    (item: UnifiedItem) =>
+      buildItemActions(item, {
+        query,
+        previewOpen,
+        executeItem,
+        copyValue,
+        jumpPathToDialog,
+        onNotify,
+        onSetQuery,
+        onFileAction,
+        fetchLauncher,
+        onTogglePreview: () => setPreviewOpen((v) => !v),
+        onEditSnippet: (snippet) => {
+          setEditingSnippet(snippet);
+          setShowScriptForm(false);
+          setShowSnippetForm(true);
+        },
+        onEditScript: (script) => {
+          setEditingScript(script);
+          setShowSnippetForm(false);
+          setShowScriptForm(true);
+        },
+        onRequestKill: (target) => setPendingKill(target),
+      }),
+    [
+      copyValue,
+      executeItem,
+      fetchLauncher,
+      jumpPathToDialog,
+      onFileAction,
+      onNotify,
+      onSetQuery,
+      previewOpen,
+      query,
+    ]
   );
-
-  const getActionsForItem = useCallback((item: UnifiedItem) => {
-    const actions = allActionsForItem(item);
-    return isMac ? actions.filter(({ id }) => id !== "admin" && id !== "quick_switch") : actions;
-  }, [allActionsForItem]);
 
   const openContextMenu = useCallback(
     (item: UnifiedItem, clientX?: number, clientY?: number) => {
@@ -1420,150 +573,100 @@ export default function LauncherView({ query, onSetQuery, onNotify, onFileAction
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
-      if (scriptFilterOutput) return;
-      if (showSnippetForm || showScriptForm) {
-        if (e.key === "Escape") {
+      const el = document.activeElement;
+      const atInputEnd =
+        !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+        (el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
+
+      const intent = resolveLauncherKeyIntent(
+        {
+          key: e.key,
+          code: e.code,
+          altKey: e.altKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+        },
+        {
+          isMac,
+          hasOpenDialog: Boolean(document.querySelector("dialog[open]")),
+          scriptFilterOpen: Boolean(scriptFilterOutput),
+          formOpen: showSnippetForm || showScriptForm,
+          cheatsheetActive,
+          menuOpen: Boolean(menuState),
+          menuActionCount: menuActions.length,
+          menuActiveIdx: menuState?.activeActionIdx ?? 0,
+          itemCount: items.length,
+          selectedIdx,
+          activeItem: items[selectedIdx] ?? null,
+          query,
+          atInputEnd,
+        }
+      );
+
+      switch (intent.type) {
+        case "noop":
+          return;
+        case "close_forms":
           e.preventDefault();
           e.stopPropagation();
           setShowSnippetForm(false);
           setEditingSnippet(null);
           setShowScriptForm(false);
           setEditingScript(null);
-        }
-        return;
-      }
-      if (cheatsheetActive) return;
-
-      if (menuState && menuActions.length > 0) {
-        if (e.key === "Escape") {
+          return;
+        case "menu_close":
           e.preventDefault();
           e.stopPropagation();
           setMenuState(null);
-        } else if (e.key === "ArrowDown") {
+          return;
+        case "menu_move":
           e.preventDefault();
-          setMenuState((prev) =>
-            prev
-              ? { ...prev, activeActionIdx: (prev.activeActionIdx + 1) % menuActions.length }
-              : null
-          );
-        } else if (e.key === "ArrowUp") {
+          setMenuState((prev) => (prev ? { ...prev, activeActionIdx: intent.nextIdx } : null));
+          return;
+        case "menu_execute": {
           e.preventDefault();
-          setMenuState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  activeActionIdx:
-                    (prev.activeActionIdx - 1 + menuActions.length) % menuActions.length,
-                }
-              : null
-          );
-        } else if (e.key === "Enter") {
-          e.preventDefault();
-          const act = menuActions[menuState.activeActionIdx];
+          const act = menuActions[intent.actionIdx];
           setMenuState(null);
           if (act) act.run();
-        }
-        return;
-      }
-
-      if (primaryPressed(e) && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        e.stopPropagation();
-        setPreviewOpen((v) => !v);
-        return;
-      }
-
-      if (
-        (e.altKey && e.key === "ArrowLeft") ||
-        (primaryPressed(e) && e.key === "Backspace")
-      ) {
-        const up = parentDirectoryQuery(query);
-        if (up) {
-          e.preventDefault();
-          e.stopPropagation();
-          onSetQuery(up);
           return;
         }
-      }
-
-      if (items.length === 0) return;
-
-      if (e.key === "ArrowRight" && !e.altKey && !primaryPressed(e) && !e.metaKey) {
-        const active = items[selectedIdx];
-        const drillPath =
-          active?.kind === "file" && active.data.is_dir
-            ? active.data.path
-            : active?.kind === "project" || active?.kind === "ide"
-            ? active.data.path
-            : null;
-        if (drillPath) {
-          const el = document.activeElement;
-          const atInputEnd =
-            !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
-            (el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
-          if (atInputEnd) {
+        case "toggle_preview":
+          e.preventDefault();
+          e.stopPropagation();
+          setPreviewOpen((v) => !v);
+          return;
+        case "navigate_parent_dir":
+          e.preventDefault();
+          e.stopPropagation();
+          onSetQuery(intent.nextQuery);
+          return;
+        case "drill_into_dir":
+          e.preventDefault();
+          onSetQuery(intent.nextQuery);
+          return;
+        case "open_context_menu": {
+          e.preventDefault();
+          const active = items[selectedIdx];
+          if (active) openContextMenu(active);
+          return;
+        }
+        case "copy_path":
+          e.preventDefault();
+          copyValue(intent.path, "路径");
+          return;
+        case "execute_index": {
+          const target = items[intent.index];
+          if (target) {
             e.preventDefault();
-            const nextPath = directoryQuery(drillPath);
-            onSetQuery(nextPath);
-            return;
+            executeItem(target, intent.secondary);
           }
+          return;
         }
-      }
-
-      if (primaryPressed(e) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        const active = items[selectedIdx];
-        if (active) openContextMenu(active);
-        return;
-      }
-
-      if (primaryPressed(e) && e.shiftKey && e.key.toLowerCase() === "c") {
-        const active = items[selectedIdx];
-        if (
-          active &&
-          (active.kind === "file" ||
-            active.kind === "app" ||
-            active.kind === "project" ||
-            active.kind === "ide")
-        ) {
+        case "select_index":
           e.preventDefault();
-          copyValue(active.data.path, "路径");
-        } else if (active?.kind === "process" && active.data.exe_path) {
-          e.preventDefault();
-          copyValue(active.data.exe_path, "路径");
-        }
-        return;
-      }
-
-      const digit = isMac ? e.code.replace(/^Digit/, "") : e.key;
-      if (e.altKey && /^[1-9]$/.test(digit)) {
-        const target = items[Number(digit) - 1];
-        if (target) {
-          e.preventDefault();
-          executeItem(target, e.shiftKey);
-        }
-        return;
-      }
-
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setSelectedIdx((i) => (i + 1) % items.length);
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSelectedIdx((i) => (i - 1 + items.length) % items.length);
-      } else if (e.key === "Home") {
-        e.preventDefault();
-        setSelectedIdx(0);
-      } else if (e.key === "End") {
-        e.preventDefault();
-        setSelectedIdx(items.length - 1);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        const active = items[selectedIdx];
-        if (active) {
-          executeItem(active, e.shiftKey);
-        }
+          setSelectedIdx(intent.nextIdx);
+          return;
       }
     };
 
