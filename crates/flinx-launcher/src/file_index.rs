@@ -167,7 +167,7 @@ impl FileIndex {
                 }
             }
 
-            let had_snapshot = idx.len() > 0;
+            let had_snapshot = !idx.is_empty();
             let publish = |idx: &Arc<FileIndex>, items: &Vec<IndexedFile>| {
                 if let Ok(mut guard) = idx.entries.write() {
                     *guard = items.clone();
@@ -391,12 +391,13 @@ impl FileIndex {
             if directories.is_some_and(|dir| dir != item.is_dir) {
                 continue;
             }
-            if !extensions.is_empty() {
-                if item.is_dir || !item.lower_name.rsplit_once('.').is_some_and(|(name, ext)| {
-                    !name.is_empty() && extensions.contains(&ext)
-                }) {
-                    continue;
-                }
+            if !extensions.is_empty()
+                && (item.is_dir
+                    || !item.lower_name.rsplit_once('.').is_some_and(|(name, ext)| {
+                        !name.is_empty() && extensions.contains(&ext)
+                    }))
+            {
+                continue;
             }
             // Fast path pre-filter: every token must match name, path, or pinyin initials
             let mut all_match = true;

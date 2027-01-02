@@ -444,7 +444,7 @@ fn remove_verified(path: &Path, digest: &str) -> io::Result<()> {
             FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
         };
         let disposition = FILE_DISPOSITION_INFO {
-            DeleteFile: true.into(),
+            DeleteFile: true,
         };
         // The handle remains open from validation through marking for deletion.
         unsafe {

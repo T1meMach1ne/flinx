@@ -187,21 +187,20 @@ pub fn detect_available_transforms(input: &str) -> Vec<TransformOption> {
     let trimmed = input.trim();
     let mut opts = Vec::new();
 
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
     {
-        if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-            opts.push(TransformOption {
-                action: TransformAction::JsonPretty,
-                label: "JSON 美化".to_string(),
-                recommended: true,
-            });
-            opts.push(TransformOption {
-                action: TransformAction::JsonMinify,
-                label: "JSON 压缩".to_string(),
-                recommended: true,
-            });
-        }
+        opts.push(TransformOption {
+            action: TransformAction::JsonPretty,
+            label: "JSON 美化".to_string(),
+            recommended: true,
+        });
+        opts.push(TransformOption {
+            action: TransformAction::JsonMinify,
+            label: "JSON 压缩".to_string(),
+            recommended: true,
+        });
     }
 
     if trimmed.len() >= 9 && trimmed.len() <= 13 && trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -231,7 +230,7 @@ pub fn detect_available_transforms(input: &str) -> Vec<TransformOption> {
     }
 
     if trimmed.len() >= 8
-        && trimmed.len() % 4 == 0
+        && trimmed.len().is_multiple_of(4)
         && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_'))

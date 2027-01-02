@@ -558,7 +558,7 @@ fn try_convert_units(q: &str) -> Option<QuickUtilityResult> {
     };
 
     let (val, from_unit) = split_num_unit(lhs.trim())?;
-    let rhs_tokens: Vec<&str> = rhs.trim().split_whitespace().collect();
+    let rhs_tokens: Vec<&str> = rhs.split_whitespace().collect();
     let to_unit = *rhs_tokens.first()?;
     let root_px: f64 = rhs_tokens
         .get(1)

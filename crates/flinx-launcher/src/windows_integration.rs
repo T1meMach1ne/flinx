@@ -132,7 +132,7 @@ pub fn search_system_commands(query: &str) -> Vec<SystemCommandEntry> {
             Some(cmd)
         })
         .collect();
-    scored.sort_by(|a, b| b.score.cmp(&a.score));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
     scored.truncate(6);
     scored
 }
@@ -559,7 +559,7 @@ pub fn search_open_windows(query: &str, limit: usize) -> Vec<WindowEntry> {
             Some(w)
         })
         .collect();
-    scored.sort_by(|a, b| b.score.cmp(&a.score));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
     scored.truncate(limit);
     scored
 }

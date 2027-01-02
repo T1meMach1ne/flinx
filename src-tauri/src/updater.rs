@@ -149,7 +149,7 @@ pub fn current_platform_key(portable_mode: bool) -> &'static str {
 
 pub fn normalize_version(raw: &str) -> String {
     raw.trim()
-        .trim_start_matches(|c| c == 'v' || c == 'V')
+        .trim_start_matches(['v', 'V'])
         .to_string()
 }
 

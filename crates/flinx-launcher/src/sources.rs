@@ -486,7 +486,7 @@ pub fn search_bookmarks(bookmarks: &[BookmarkEntry], query: &str, limit: usize) 
             Some(item)
         })
         .collect();
-    scored.sort_by(|a, b| b.score.cmp(&a.score));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
     scored.truncate(limit);
     scored
 }
@@ -506,7 +506,7 @@ pub fn search_ide_projects(projects: &[IdeProject], query: &str, limit: usize) -
             Some(item)
         })
         .collect();
-    scored.sort_by(|a, b| b.score.cmp(&a.score));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.score));
     scored.truncate(limit);
     scored
 }

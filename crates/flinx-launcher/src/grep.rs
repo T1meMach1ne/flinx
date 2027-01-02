@@ -313,7 +313,7 @@ mod tests {
         .unwrap();
         std::fs::write(base.join(".git/HEAD"), "flinx_magic_token").unwrap();
 
-        let hits = fallback_rust_grep(&[base.clone()], "FLINX_MAGIC_TOKEN", 20);
+        let hits = fallback_rust_grep(std::slice::from_ref(&base), "FLINX_MAGIC_TOKEN", 20);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file_name, "app.rs");
         assert_eq!(hits[0].line_number, 2);

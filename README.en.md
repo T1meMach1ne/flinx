@@ -40,7 +40,8 @@ Flinx combines a **full-disk instant launcher with deep Windows integration** an
 - **Zero-Prefix Inline Dev Converters, Process Manager & Script Filter Plugins**:
   - Automatic inline evaluation: **Unix timestamp ↔ date**, **5-field Cron parser** (`cron 0 9 * * 1-5` with next 5 runs), **offline JWT decoder**, **radix / byte / unit / CSS `px↔rem` converters** (`255 to hex`, `128mb to kb`, `24px to rem`), math expressions, `#HEX` color swatches, and `:3000` port lookup/kill.
   - **Process Manager (`ps` / `kill`)**: Lists running processes sorted by memory usage with command-line preview; terminate safely with confirmation or reveal executable directory (`Shift+Enter`).
-  - **Parameterized Scripts & Structured Script Filter Plugins**: Supports `{{arg}}` / `{{1}}` arguments, custom working directory, and built-in developer presets. Enable **Script Filter** mode to turn JSON stdout (`{"items":[...]}` or JSON array) into an interactive filterable launcher list supporting `copy`, `paste`, `open_url`, and `open_path` actions (includes `netip` and `envlist` presets).
+  - **Parameterized Scripts, Script Filter & Local Plugins**: Supports `{{arg}}` / `{{query}}` / `{{1}}` arguments, custom working directory, and built-in developer presets (`netip`, `envlist`, `ssh`, `gitb`, `dockerps`). Enable **Script Filter** mode to turn JSON stdout (`{"items":[...]}` or JSON array) into an interactive filterable list with 220ms debounced live re-query, `copy` / `paste` / `open_url` / `open_path` actions, and `Shift+Enter` secondary actions. Place local plugins in `<data_dir>/plugins/<name>/manifest.json` with built-in diagnostics in Settings (see [Local Plugin Guide](docs/plugins.md)).
+  - **Command Cheatsheet (`?`)**: Type `?` or `? <keyword>` in the launcher to browse all available prefix commands and shortcuts for your platform and press Enter to fill the prefix.
 - **Code Content Search (`grep`) & Everything (`es.exe`) Boost**:
   - Run `grep <pattern>` across configured workspaces or `<dir>\ grep <pattern>` while browsing a directory (with a one-click breadcrumb shortcut). Uses `rg` (ripgrep) when installed and automatically falls back to pure-Rust UTF-8 search, with live line highlighting in the preview pane.
   - Optional Windows **Everything (`es.exe`)** integration in Settings accelerates `f <query>` file searches, seamlessly falling back to the built-in index when unavailable.
@@ -55,7 +56,7 @@ Flinx combines a **full-disk instant launcher with deep Windows integration** an
 ### Core Platform, E2EE Sync & Dual Packaging
 - **WebDAV AES-256-GCM E2EE Auto-Sync**: Optional passphrase encrypts remote payloads with AES-256-GCM + PBKDF2-HMAC-SHA256, paired with 4-second debounced background auto-sync and one-click JSON backup export/import.
 - **Window & Appearance**: Default `960×640` (min `840×560`), draggable titlebar, resizable edges, opacity slider (`70%–100%`), Light/Dark/System themes, interactive hotkey recorder, and live memory/index diagnostics.
-- **Built-in Auto-Updater**: Silent GitHub Releases version check on startup, SHA-256 integrity verification, optional download mirror, one-click update for Windows NSIS/Portable builds, and DMG download on macOS.
+- **Built-in Auto-Updater**: Silent GitHub Releases check on startup with mandatory SHA-256 verification, zero-config multi-mirror automatic fallback with last-working route memory, and remote `update-mirrors.json` self-healing; supports one-click update for Windows NSIS/Portable builds and DMG download on macOS.
 - **Dual Distribution**: Standard Windows NSIS installer (`Flinx-*-x64-setup.exe`) and green portable archive (`Flinx-*-windows-portable.zip`).
 
 ---

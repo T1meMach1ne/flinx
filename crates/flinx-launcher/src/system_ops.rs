@@ -122,7 +122,7 @@ pub fn scan_installed_apps() -> Vec<AppEntry> {
     }
 
     let mut list: Vec<AppEntry> = entries.into_values().collect();
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list.sort_by_key(|a| a.name.to_lowercase());
     list
 }
 
@@ -484,12 +484,12 @@ pub fn launch_as_admin(target: &str) -> Result<(), LauncherError> {
     #[cfg(windows)]
     {
         shell_execute(Some("runas"), target)?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
         let _ = target;
-        return Err(LauncherError::Process("以管理员身份启动仅支持 Windows".into()));
+        Err(LauncherError::Process("以管理员身份启动仅支持 Windows".into()))
     }
 }
 
@@ -518,7 +518,7 @@ pub fn scan_git_projects(roots: &[String]) -> Vec<GitProject> {
         collect_git_repos(p, 0, 2, &mut seen, &mut results);
     }
 
-    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    results.sort_by_key(|a| a.name.to_lowercase());
     results.truncate(120);
     results
 }
