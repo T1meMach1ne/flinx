@@ -7,7 +7,6 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ArrowUpCircle,
   ClipboardList,
-  Flame,
   Layers,
   Copy,
   Square,
@@ -17,6 +16,7 @@ import {
   Timer,
   X,
 } from "lucide-react";
+import flinxIcon from "./assets/flinx-icon.png";
 import ClipboardView from "./components/ClipboardView";
 import LauncherView from "./components/LauncherView";
 import type { QuickSource } from "./components/QuickActions";
@@ -293,8 +293,16 @@ export default function App() {
             data-tauri-drag-region
             className="relative z-10 flex shrink-0 items-center gap-3 px-5 pb-3 pt-4 [&_[data-tauri-drag-region]>*]:pointer-events-none"
           >
-            <div data-tauri-drag-region className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_4px_18px_-3px_rgba(245,158,11,0.65),inset_0_1px_0_rgba(255,255,255,0.5)]">
-              <Flame className="h-[18px] w-[18px] stroke-[2.4]" />
+            <div
+              data-tauri-drag-region
+              className="flex h-9 w-9 shrink-0 items-center justify-center"
+            >
+              <img
+                src={flinxIcon}
+                alt="Flinx"
+                draggable={false}
+                className="h-10 w-10 max-w-none shrink-0 object-contain drop-shadow-[0_3px_10px_rgba(245,158,11,0.32)]"
+              />
             </div>
 
             {isSearchMode ? (
