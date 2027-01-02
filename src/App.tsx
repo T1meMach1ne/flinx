@@ -17,10 +17,8 @@ import {
   X,
 } from "lucide-react";
 import flinxIcon from "./assets/flinx-icon.png";
-import ClipboardView from "./components/ClipboardView";
 import LauncherView from "./components/LauncherView";
 import type { QuickSource } from "./components/QuickActions";
-import SettingsView from "./components/SettingsView";
 import type {
   ActiveTimerState,
   AppStatus,
@@ -38,6 +36,8 @@ const APPLE_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
 
 const panel = isTauri() ? getCurrentWindow() : null;
 const QuickActions = lazy(() => import("./components/QuickActions"));
+const ClipboardView = lazy(() => import("./components/ClipboardView"));
+const SettingsView = lazy(() => import("./components/SettingsView"));
 const RESIZE_AREAS = {
   North: "inset-x-3 top-0 h-1.5 cursor-ns-resize",
   South: "inset-x-3 bottom-0 h-1.5 cursor-ns-resize",
@@ -73,6 +73,7 @@ export default function App() {
     };
   }, []);
   const [mode, setMode] = useState<FlinxMode>("launcher");
+  const [settingsMounted, setSettingsMounted] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [previewOpacity, setPreviewOpacity] = useState<number>();
   const [query, setQuery] = useState("");
@@ -99,6 +100,12 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (mode === "settings" || updateCheckSeq > 0) {
+      setSettingsMounted(true);
+    }
+  }, [mode, updateCheckSeq]);
 
   useEffect(() => {
     if (!panel) return;
@@ -495,16 +502,20 @@ export default function App() {
 
           {/* Main Stage */}
           <div className="relative z-10 min-h-0 flex-1 overflow-hidden">
-            <SettingsView
-              active={mode === "settings"}
-              onPreviewOpacity={setPreviewOpacity}
-              status={status}
-              onNotify={notify}
-              onRefreshStatus={refreshStatus}
-              availableUpdate={availableUpdate}
-              onUpdateResult={(res) => setAvailableUpdate(res?.has_update ? res : null)}
-              updateCheckTrigger={updateCheckSeq}
-            />
+            {settingsMounted && (
+              <Suspense fallback={null}>
+                <SettingsView
+                  active={mode === "settings"}
+                  onPreviewOpacity={setPreviewOpacity}
+                  status={status}
+                  onNotify={notify}
+                  onRefreshStatus={refreshStatus}
+                  availableUpdate={availableUpdate}
+                  onUpdateResult={(res) => setAvailableUpdate(res?.has_update ? res : null)}
+                  updateCheckTrigger={updateCheckSeq}
+                />
+              </Suspense>
+            )}
             <AnimatePresence mode="wait" initial={false}>
               {mode !== "settings" && (
               <motion.div
@@ -528,14 +539,16 @@ export default function App() {
                   />
                 )}
                 {mode === "clipboard" && (
-                  <ClipboardView
-                    onTools={text => setQuick({ kind: "text", text, global: false })}
-                    onRecognize={(imageId, kind) => setQuick({ kind, imageId, text: "", global: false })}
-                    query={query}
-                    initialPrivacyMask={status?.privacy_mask ?? false}
-                    onNotify={notify}
-                    onRefreshStatus={refreshStatus}
-                  />
+                  <Suspense fallback={null}>
+                    <ClipboardView
+                      onTools={text => setQuick({ kind: "text", text, global: false })}
+                      onRecognize={(imageId, kind) => setQuick({ kind, imageId, text: "", global: false })}
+                      query={query}
+                      initialPrivacyMask={status?.privacy_mask ?? false}
+                      onNotify={notify}
+                      onRefreshStatus={refreshStatus}
+                    />
+                  </Suspense>
                 )}
               </motion.div>
               )}

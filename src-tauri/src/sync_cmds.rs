@@ -20,6 +20,8 @@ pub(crate) fn reload_runtime_after_import(app: &AppHandle, state: &AppState) {
             *sg = cfg;
         }
     }
+    state.refresh_snippets_cache();
+    state.refresh_scripts_cache();
     sync_expander_config(&state.db, &state.settings, &state.expander_config);
 }
 

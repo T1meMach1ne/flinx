@@ -11,6 +11,7 @@
 - **品牌图标升级**：替换应用桌面图标与主界面顶栏 Logo 为极速 F 火花字标。
 - **启动器模块化与测试补齐**：将 `LauncherView.tsx` 中的多弹层键盘事件路由、列表组装与右键动作构造抽离为独立模块，新增 9 个前端行为单元测试覆盖键盘路由与结果组装。
 - **CI 静态检查与文档同步**：修复全工作区 Clippy 警告并在 GitHub Actions 中接入 `cargo clippy -- -D warnings` 门禁，同步中英文 README 的自动更新与插件说明。
+- **性能与打包优化**：移除前端未使用的 2 个插件依赖并将 `ClipboardView`、`SettingsView` 改为按需懒加载（首屏主包减少 79.8 kB）；收紧 Rust `sysinfo`/`image`/`chrono` features 与桌面端 `crate-type`，补齐 `[profile.release]`（`lto = "thin"`、`strip = "symbols"`、`panic = "abort"`）；为本地插件、片段和脚本增加带预计算拼音的内存缓存，消除启动器按键搜索的重复磁盘扫描与全表查询。
 
 ## [0.4.1] - 2027-01-01
 

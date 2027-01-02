@@ -421,38 +421,46 @@ pub(crate) fn launcher_query(
         Vec::new()
     };
 
-    let (boosts, raw_snippets, raw_scripts) = {
+    let boosts = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        let boosts = db
-            .get_frecency_boosts(if q.is_empty() { None } else { Some(q) })
-            .unwrap_or_default();
-        let all = db.list_snippets(None).unwrap_or_default();
-        let scripts = db.list_scripts().unwrap_or_default();
-        (boosts, all, scripts)
+        db.get_frecency_boosts(if q.is_empty() { None } else { Some(q) })
+            .unwrap_or_default()
     };
 
-    // Match parameterized scripts (`<keyword> <args>`) as well as regular scripts & local plugins
-    let local_plugins = load_local_plugins(&state.plugins_dir);
+    let cached_scripts = state
+        .scripts_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let cached_plugins = state
+        .plugins_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let cached_snippets = state
+        .snippets_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
     let split_kw_args = q.split_once(char::is_whitespace);
     let scripts: Vec<ScoredScript> = if q.is_empty() {
-        let mut combined: Vec<ScoredScript> = raw_scripts
+        let mut combined: Vec<ScoredScript> = cached_scripts
             .into_iter()
             .take(4)
-            .map(|script_cmd| {
-                let live_query = script_expects_args(&script_cmd.script);
-                ScoredScript {
-                    script_cmd,
-                    score: 0,
-                    matched_indices: Vec::new(),
-                    args: None,
-                    rendered_preview: None,
-                    source: "db".to_string(),
-                    plugin_id: None,
-                    live_query,
-                }
+            .map(|entry| ScoredScript {
+                script_cmd: entry.script,
+                score: 0,
+                matched_indices: Vec::new(),
+                args: None,
+                rendered_preview: None,
+                source: "db".to_string(),
+                plugin_id: None,
+                live_query: entry.live_query,
             })
             .collect();
-        for p in local_plugins.into_iter().take(4) {
+        for entry in cached_plugins.into_iter().take(4) {
+            let p = entry.plugin;
             let preview = p.description.clone();
             combined.push(ScoredScript {
                 script_cmd: ScriptCommand {
@@ -478,11 +486,11 @@ pub(crate) fn launcher_query(
         combined.truncate(6);
         combined
     } else {
-        let mut scored: Vec<ScoredScript> = raw_scripts
+        let mut scored: Vec<ScoredScript> = cached_scripts
             .into_iter()
-            .filter_map(|sc| {
-                let live_query = script_expects_args(&sc.script);
-                // Parameterized match: `<keyword> <args>`
+            .filter_map(|entry| {
+                let sc = entry.script;
+                let live_query = entry.live_query;
                 if let (Some((kw_tok, arg_rest)), Some(sc_kw)) = (split_kw_args, sc.keyword.as_deref()) {
                     if sc_kw.eq_ignore_ascii_case(kw_tok.trim()) && !arg_rest.trim().is_empty() {
                         let rendered = substitute_script_args(&sc.script, arg_rest);
@@ -498,9 +506,8 @@ pub(crate) fn launcher_query(
                         });
                     }
                 }
-                let (py_full, py_init) = compute_pinyin(&sc.title);
                 let kw = sc.keyword.as_deref().unwrap_or("");
-                let m = smart_match(q, &sc.title, &py_full, &py_init, kw)?;
+                let m = smart_match(q, &sc.title, &entry.pinyin_full, &entry.pinyin_initials, kw)?;
                 let boost = boosts.get(&format!("script:{}", sc.id)).copied().unwrap_or(0);
                 let preview = if live_query {
                     Some(format!(
@@ -524,7 +531,8 @@ pub(crate) fn launcher_query(
             })
             .collect();
 
-        for p in local_plugins {
+        for entry in cached_plugins {
+            let p = entry.plugin;
             let plugin_id = p.id.clone();
             let live_query = p.live_query;
             let script_cmd = ScriptCommand {
@@ -556,8 +564,7 @@ pub(crate) fn launcher_query(
                 }
             }
 
-            let (py_full, py_init) = compute_pinyin(&p.title);
-            if let Some(m) = smart_match(q, &p.title, &py_full, &py_init, &p.keyword) {
+            if let Some(m) = smart_match(q, &p.title, &entry.pinyin_full, &entry.pinyin_initials, &p.keyword) {
                 let boost = boosts
                     .get(&format!("plugin:{plugin_id}"))
                     .copied()
@@ -588,23 +595,23 @@ pub(crate) fn launcher_query(
     };
 
     let snippets: Vec<ScoredSnippet> = if q.is_empty() {
-        raw_snippets
+        cached_snippets
             .into_iter()
             .take(5)
-            .map(|snippet| ScoredSnippet {
-                snippet,
+            .map(|entry| ScoredSnippet {
+                snippet: entry.snippet,
                 score: 0,
                 matched_indices: Vec::new(),
             })
             .collect()
     } else {
-        let mut scored: Vec<ScoredSnippet> = raw_snippets
+        let mut scored: Vec<ScoredSnippet> = cached_snippets
             .into_iter()
-            .filter_map(|s| {
-                let (py_full, py_init) = compute_pinyin(&s.title);
+            .filter_map(|entry| {
+                let s = entry.snippet;
                 let kw = s.keyword.as_deref().unwrap_or("");
-                let m = smart_match(q, &s.title, &py_full, &py_init, kw).or_else(|| {
-                    if s.body.to_lowercase().contains(&lower) {
+                let m = smart_match(q, &s.title, &entry.pinyin_full, &entry.pinyin_initials, kw).or_else(|| {
+                    if entry.lower_body.contains(&lower) {
                         Some(flinx_launcher::MatchResult {
                             score: 260,
                             matched_indices: Vec::new(),
@@ -819,6 +826,7 @@ pub(crate) fn upsert_script(
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.upsert_script(input).map_err(|e| e.to_string())?
     };
+    state.refresh_scripts_cache();
     schedule_debounced_auto_sync(&app);
     Ok(sc)
 }
@@ -829,6 +837,7 @@ pub(crate) fn delete_script(app: AppHandle, state: State<'_, AppState>, id: i64)
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.delete_script(id).map_err(|e| e.to_string())?;
     }
+    state.refresh_scripts_cache();
     schedule_debounced_auto_sync(&app);
     Ok(())
 }
@@ -890,9 +899,8 @@ pub(crate) async fn run_plugin_script(
     args: Option<String>,
     query: Option<String>,
 ) -> Result<ScriptRunResult, String> {
-    let plugin = load_local_plugins(&state.plugins_dir)
-        .into_iter()
-        .find(|p| p.id == plugin_id)
+    let plugin = state
+        .find_cached_plugin(&plugin_id)
         .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
 
     if let Ok(db) = state.db.lock() {
@@ -920,9 +928,8 @@ pub(crate) async fn run_plugin_script_filter(
     args: Option<String>,
     query: Option<String>,
 ) -> Result<ScriptFilterResult, String> {
-    let plugin = load_local_plugins(&state.plugins_dir)
-        .into_iter()
-        .find(|p| p.id == plugin_id)
+    let plugin = state
+        .find_cached_plugin(&plugin_id)
         .ok_or_else(|| format!("未找到本地插件：{plugin_id}"))?;
 
     if let Ok(db) = state.db.lock() {
@@ -947,12 +954,14 @@ pub(crate) async fn run_plugin_script_filter(
 pub(crate) fn list_local_plugins(
     state: State<'_, AppState>,
 ) -> Result<LocalPluginsScanResult, String> {
-    Ok(scan_local_plugins(&state.plugins_dir))
+    Ok(state.refresh_plugins_cache())
 }
 
 #[tauri::command]
 pub(crate) fn create_sample_plugin(state: State<'_, AppState>) -> Result<LocalPlugin, String> {
-    scaffold_sample_plugin(&state.plugins_dir)
+    let created = scaffold_sample_plugin(&state.plugins_dir)?;
+    state.refresh_plugins_cache();
+    Ok(created)
 }
 
 #[tauri::command]
@@ -990,6 +999,9 @@ pub(crate) fn refresh_launcher_index(state: State<'_, AppState>) -> Result<(usiz
     if let Ok(mut bc) = state.bookmarks_cache.lock() {
         *bc = bookmarks;
     }
+    state.refresh_plugins_cache();
+    state.refresh_scripts_cache();
+    state.refresh_snippets_cache();
     Ok(counts)
 }
 
@@ -1103,6 +1115,7 @@ pub(crate) fn upsert_snippet(
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.upsert_snippet(input).map_err(|e| e.to_string())?
     };
+    state.refresh_snippets_cache();
     sync_expander_config(&state.db, &state.settings, &state.expander_config);
     schedule_debounced_auto_sync(&app);
     Ok(snip)
@@ -1114,6 +1127,7 @@ pub(crate) fn delete_snippet(app: AppHandle, state: State<'_, AppState>, id: i64
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.delete_snippet(id).map_err(|e| e.to_string())?;
     }
+    state.refresh_snippets_cache();
     sync_expander_config(&state.db, &state.settings, &state.expander_config);
     schedule_debounced_auto_sync(&app);
     Ok(())

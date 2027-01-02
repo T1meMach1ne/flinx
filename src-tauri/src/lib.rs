@@ -37,7 +37,7 @@ use flinx_launcher::{
     execute_script_filter, execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, grep_in_roots, is_file_dialog_hwnd,
     jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, list_processes, load_local_plugins,
+    list_listening_ports, list_open_explorer_folders, list_processes,
     scaffold_sample_plugin, scan_local_plugins, smart_match,
     local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
     open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
@@ -270,6 +270,29 @@ pub struct ActiveTimerState {
     pub ends_at_ms: i64,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct CachedPlugin {
+    pub plugin: LocalPlugin,
+    pub pinyin_full: String,
+    pub pinyin_initials: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedScript {
+    pub script: ScriptCommand,
+    pub pinyin_full: String,
+    pub pinyin_initials: String,
+    pub live_query: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedSnippet {
+    pub snippet: Snippet,
+    pub pinyin_full: String,
+    pub pinyin_initials: String,
+    pub lower_body: String,
+}
+
 struct AppState {
     db: Arc<Mutex<FlinxDb>>,
     settings: Arc<Mutex<FlinxSettings>>,
@@ -282,6 +305,9 @@ struct AppState {
     projects_cache: Mutex<Vec<GitProject>>,
     ide_projects_cache: Mutex<Vec<IdeProject>>,
     bookmarks_cache: Mutex<Vec<BookmarkEntry>>,
+    plugins_cache: RwLock<Vec<CachedPlugin>>,
+    scripts_cache: RwLock<Vec<CachedScript>>,
+    snippets_cache: RwLock<Vec<CachedSnippet>>,
     file_index: Arc<FileIndex>,
     icon_cache: Mutex<HashMap<String, Option<String>>>,
     shortcut_conflicts: Mutex<Vec<String>>,
@@ -293,6 +319,102 @@ struct AppState {
     auto_sync_seq: Arc<AtomicU64>,
     latest_update: Mutex<Option<updater::UpdateCheckResult>>,
     update_installing: AtomicBool,
+}
+
+fn build_cached_plugins(plugins: &[LocalPlugin]) -> Vec<CachedPlugin> {
+    plugins
+        .iter()
+        .cloned()
+        .map(|plugin| {
+            let (pinyin_full, pinyin_initials) = compute_pinyin(&plugin.title);
+            CachedPlugin {
+                plugin,
+                pinyin_full,
+                pinyin_initials,
+            }
+        })
+        .collect()
+}
+
+fn build_cached_scripts(scripts: Vec<ScriptCommand>) -> Vec<CachedScript> {
+    scripts
+        .into_iter()
+        .map(|script| {
+            let (pinyin_full, pinyin_initials) = compute_pinyin(&script.title);
+            let live_query = script_expects_args(&script.script);
+            CachedScript {
+                script,
+                pinyin_full,
+                pinyin_initials,
+                live_query,
+            }
+        })
+        .collect()
+}
+
+fn build_cached_snippets(snippets: Vec<Snippet>) -> Vec<CachedSnippet> {
+    snippets
+        .into_iter()
+        .map(|snippet| {
+            let (pinyin_full, pinyin_initials) = compute_pinyin(&snippet.title);
+            let lower_body = snippet.body.to_lowercase();
+            CachedSnippet {
+                snippet,
+                pinyin_full,
+                pinyin_initials,
+                lower_body,
+            }
+        })
+        .collect()
+}
+
+impl AppState {
+    pub(crate) fn refresh_plugins_cache(&self) -> LocalPluginsScanResult {
+        let scan = scan_local_plugins(&self.plugins_dir);
+        let cached = build_cached_plugins(&scan.plugins);
+        if let Ok(mut guard) = self.plugins_cache.write() {
+            *guard = cached;
+        }
+        scan
+    }
+
+    pub(crate) fn find_cached_plugin(&self, plugin_id: &str) -> Option<LocalPlugin> {
+        if let Ok(guard) = self.plugins_cache.read() {
+            if let Some(found) = guard.iter().find(|p| p.plugin.id == plugin_id) {
+                return Some(found.plugin.clone());
+            }
+        }
+        self.refresh_plugins_cache()
+            .plugins
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+    }
+
+    pub(crate) fn refresh_scripts_cache(&self) {
+        let raw = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_scripts().ok())
+            .unwrap_or_default();
+        let cached = build_cached_scripts(raw);
+        if let Ok(mut guard) = self.scripts_cache.write() {
+            *guard = cached;
+        }
+    }
+
+    pub(crate) fn refresh_snippets_cache(&self) {
+        let raw = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_snippets(None).ok())
+            .unwrap_or_default();
+        let cached = build_cached_snippets(raw);
+        if let Ok(mut guard) = self.snippets_cache.write() {
+            *guard = cached;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1314,6 +1436,9 @@ pub fn run() {
             let initial_projects = scan_git_projects(&initial_settings.workspace_roots);
             let initial_ide_projects = scan_ide_recent_projects();
             let initial_bookmarks = scan_browser_bookmarks();
+            let initial_plugins = build_cached_plugins(&scan_local_plugins(&plugins_dir).plugins);
+            let initial_scripts = build_cached_scripts(db.list_scripts().unwrap_or_default());
+            let initial_snippets = build_cached_snippets(db.list_snippets(None).unwrap_or_default());
 
             let file_index = Arc::new(FileIndex::new());
             let _ = file_index.load_snapshot(&file_cache_path);
@@ -1345,6 +1470,9 @@ pub fn run() {
                 projects_cache: Mutex::new(initial_projects),
                 ide_projects_cache: Mutex::new(initial_ide_projects),
                 bookmarks_cache: Mutex::new(initial_bookmarks),
+                plugins_cache: RwLock::new(initial_plugins),
+                scripts_cache: RwLock::new(initial_scripts),
+                snippets_cache: RwLock::new(initial_snippets),
                 file_index,
                 icon_cache: Mutex::new(HashMap::new()),
                 shortcut_conflicts: Mutex::new(conflicts),
