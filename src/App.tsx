@@ -551,7 +551,7 @@ export default function App() {
             <div className="relative z-10 flex items-center justify-between border-t border-white/[0.075] bg-black/35 px-5 py-2 text-xs text-zinc-500">
               <div className="flex items-center gap-2.5 tabular-nums">
                 <span className="font-medium text-zinc-400">
-                  Flinx v{status?.version ?? "0.4.1"}
+                  Flinx v{status?.version ?? "0.4.2"}
                 </span>
                 <span className="opacity-35">·</span>
                 <span>
