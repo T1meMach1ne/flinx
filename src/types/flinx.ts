@@ -382,6 +382,28 @@ export interface LocalPlugin {
   live_query: boolean;
 }
 
+export type PluginLoadErrorKind =
+  | "missing_manifest"
+  | "read_manifest_failed"
+  | "invalid_json"
+  | "missing_required_fields"
+  | "duplicate_id"
+  | "invalid_entry_path"
+  | "path_traversal"
+  | "empty_script";
+
+export interface PluginLoadError {
+  dir_name: string;
+  plugin_dir: string;
+  kind: PluginLoadErrorKind | string;
+  message: string;
+}
+
+export interface LocalPluginsScanResult {
+  plugins: LocalPlugin[];
+  errors: PluginLoadError[];
+}
+
 export interface ScriptPreset {
   title: string;
   keyword: string;

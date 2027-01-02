@@ -364,7 +364,7 @@ pub(crate) fn launcher_query(
             for f in &mut files {
                 f.score += boosts.get(&format!("file:{}", f.path)).copied().unwrap_or(0);
             }
-            files.sort_by(|a, b| b.score.cmp(&a.score));
+            files.sort_by_key(|b| std::cmp::Reverse(b.score));
         }
         return Ok(LauncherSearchResult {
             files,
@@ -582,7 +582,7 @@ pub(crate) fn launcher_query(
             }
         }
 
-        scored.sort_by(|a, b| b.score.cmp(&a.score));
+        scored.sort_by_key(|b| std::cmp::Reverse(b.score));
         scored.truncate(6);
         scored
     };
@@ -621,7 +621,7 @@ pub(crate) fn launcher_query(
                 })
             })
             .collect();
-        scored.sort_by(|a, b| b.score.cmp(&a.score));
+        scored.sort_by_key(|b| std::cmp::Reverse(b.score));
         scored.truncate(6);
         scored
     };
@@ -714,7 +714,7 @@ pub(crate) fn launcher_query(
                         Some(item)
                     })
                     .collect();
-                scored.sort_by(|a, b| b.score.cmp(&a.score));
+                scored.sort_by_key(|b| std::cmp::Reverse(b.score));
                 scored.truncate(6);
                 scored
             }
@@ -733,7 +733,7 @@ pub(crate) fn launcher_query(
                     .unwrap_or(0);
                 p.score += frec + 15;
             }
-            matched.sort_by(|a, b| b.score.cmp(&a.score));
+            matched.sort_by_key(|b| std::cmp::Reverse(b.score));
             matched
         })
         .unwrap_or_default();
@@ -772,7 +772,7 @@ pub(crate) fn launcher_query(
             let frec = boosts.get(&format!("file:{}", f.path)).copied().unwrap_or(0);
             f.score += frec - 30;
         }
-        matched.sort_by(|a, b| b.score.cmp(&a.score));
+        matched.sort_by_key(|b| std::cmp::Reverse(b.score));
         matched
     };
 
@@ -944,8 +944,15 @@ pub(crate) async fn run_plugin_script_filter(
 }
 
 #[tauri::command]
-pub(crate) fn list_local_plugins(state: State<'_, AppState>) -> Result<Vec<LocalPlugin>, String> {
-    Ok(load_local_plugins(&state.plugins_dir))
+pub(crate) fn list_local_plugins(
+    state: State<'_, AppState>,
+) -> Result<LocalPluginsScanResult, String> {
+    Ok(scan_local_plugins(&state.plugins_dir))
+}
+
+#[tauri::command]
+pub(crate) fn create_sample_plugin(state: State<'_, AppState>) -> Result<LocalPlugin, String> {
+    scaffold_sample_plugin(&state.plugins_dir)
 }
 
 #[tauri::command]

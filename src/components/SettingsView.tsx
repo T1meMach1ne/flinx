@@ -33,6 +33,8 @@ import type {
   ImageCacheCleanupResult,
   ImageCacheStats,
   LocalPlugin,
+  LocalPluginsScanResult,
+  PluginLoadError,
   SaveSettingsResponse,
   ShortcutConfig,
   SyncImportSummary,
@@ -140,7 +142,9 @@ export default function SettingsView({
   const [imageCacheStats, setImageCacheStats] = useState<ImageCacheStats | null>(null);
   const [cleaningCache, setCleaningCache] = useState(false);
   const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([]);
+  const [pluginErrors, setPluginErrors] = useState<PluginLoadError[]>([]);
   const [loadingPlugins, setLoadingPlugins] = useState(false);
+  const [creatingSamplePlugin, setCreatingSamplePlugin] = useState(false);
   const handledTriggerRef = useRef(0);
 
   const formatRecordedShortcut = (e: React.KeyboardEvent): string | null => {
@@ -278,18 +282,37 @@ export default function SettingsView({
   const loadLocalPlugins = useCallback(async () => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       setLocalPlugins([]);
+      setPluginErrors([]);
       return;
     }
     setLoadingPlugins(true);
     try {
-      const plugins = await invoke<LocalPlugin[]>("list_local_plugins");
-      setLocalPlugins(plugins);
+      const scan = await invoke<LocalPluginsScanResult>("list_local_plugins");
+      setLocalPlugins(scan.plugins);
+      setPluginErrors(scan.errors);
     } catch {
       // ignore outside Tauri
     } finally {
       setLoadingPlugins(false);
     }
   }, []);
+
+  const handleCreateSamplePlugin = async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      onNotify("仅桌面端支持生成示例插件");
+      return;
+    }
+    setCreatingSamplePlugin(true);
+    try {
+      const created = await invoke<LocalPlugin>("create_sample_plugin");
+      await loadLocalPlugins();
+      onNotify(`已生成示例插件：${created.title}（触发词 ${created.keyword}）`);
+    } catch (e) {
+      onNotify(`生成示例插件失败：${String(e)}`);
+    } finally {
+      setCreatingSamplePlugin(false);
+    }
+  };
 
   const handleOpenPluginsDir = async () => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
@@ -1121,7 +1144,16 @@ export default function SettingsView({
                 <h3 className="flex items-center gap-2 font-semibold text-zinc-100">
                   <Puzzle size={16} className="text-amber-400" /> 本地插件目录
                 </h3>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateSamplePlugin()}
+                    disabled={creatingSamplePlugin}
+                    className="flinx-pressable flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{creatingSamplePlugin ? "生成中..." : "生成示例插件"}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => void loadLocalPlugins()}
@@ -1142,10 +1174,10 @@ export default function SettingsView({
                 </div>
               </div>
 
-              {localPlugins.length === 0 ? (
+              {localPlugins.length === 0 && pluginErrors.length === 0 ? (
                 <div className="rounded-xl border border-white/8 bg-black/25 px-3 py-2.5 text-xs text-zinc-400">
-                  暂未检测到本地插件。点击「打开插件目录」并在其中创建子目录与{" "}
-                  <code className="font-mono text-zinc-200">manifest.json</code> 即可自动加载。
+                  暂未检测到本地插件。点击「生成示例插件」快速体验，或点击「打开插件目录」创建子目录与{" "}
+                  <code className="font-mono text-zinc-200">manifest.json</code>。
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -1176,6 +1208,34 @@ export default function SettingsView({
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {pluginErrors.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-amber-500/25 bg-amber-500/8 p-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium text-amber-200">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>{pluginErrors.length} 个插件目录加载失败</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {pluginErrors.map((err) => (
+                      <div
+                        key={`${err.dir_name}:${err.kind}`}
+                        className="rounded-lg border border-amber-500/15 bg-black/25 px-2.5 py-1.5 space-y-0.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-medium text-amber-100">{err.dir_name}</span>
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.2 font-mono text-[10px] text-amber-300">
+                            {err.kind}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-amber-100/90 break-all">{err.message}</div>
+                        <div className="truncate font-mono text-[10.5px] text-zinc-500" title={err.plugin_dir}>
+                          {err.plugin_dir}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

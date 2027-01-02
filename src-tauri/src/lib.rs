@@ -37,14 +37,15 @@ use flinx_launcher::{
     execute_script_filter, execute_system_command, expand_snippet_template, extract_file_icon_data_url,
     generate_password, generate_uuid_v4, get_foreground_hwnd_and_class, grep_in_roots, is_file_dialog_hwnd,
     jump_file_dialog_to_path, kill_process_by_pid, launch_as_admin, launch_path,
-    list_listening_ports, list_open_explorer_folders, list_processes, load_local_plugins, smart_match,
+    list_listening_ports, list_open_explorer_folders, list_processes, load_local_plugins,
+    scaffold_sample_plugin, scan_local_plugins, smart_match,
     local_ip_address, match_web_search_keyword, open_ide_project, open_path_in_terminal,
     open_project_with, parse_timer_query, perform_window_action, preview_file, run_script_command,
     scan_browser_bookmarks, scan_git_projects, scan_ide_recent_projects, scan_installed_apps,
     script_expects_args, script_presets, search_bookmarks, search_ide_projects,
     search_open_windows, search_system_commands, search_with_everything, substitute_script_args,
     AppEntry, BookmarkEntry, FileEntry, FileIndex, FilePreview, GitProject, GrepMatch, IdeProject,
-    LocalPlugin, ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptFilterResult,
+    LocalPlugin, LocalPluginsScanResult, ParsedTimerSpec, PortInfo, ProcessEntry, QuickUtilityResult, ScriptFilterResult,
     ScriptPreset, ScriptRunResult,
     SystemCommandEntry, WebSearchEngine, WebSearchMatch, WindowEntry,
 };
@@ -378,9 +379,11 @@ struct WebDavPullResponse {
 }
 
 fn load_settings_from_db(db: &FlinxDb, portable_mode: bool, autostart: bool) -> FlinxSettings {
-    let mut cfg = FlinxSettings::default();
-    cfg.portable_mode = portable_mode;
-    cfg.autostart = autostart;
+    let mut cfg = FlinxSettings {
+        portable_mode,
+        autostart,
+        ..FlinxSettings::default()
+    };
 
     if let Ok(all) = db.get_all_settings() {
         if let Some(v) = all.get("max_history").and_then(|s| s.parse::<usize>().ok()) {
@@ -1500,6 +1503,7 @@ pub fn run() {
             run_plugin_script,
             run_plugin_script_filter,
             list_local_plugins,
+            create_sample_plugin,
             open_plugins_dir,
             inspect_clipboard_image,
             #[cfg(windows)]

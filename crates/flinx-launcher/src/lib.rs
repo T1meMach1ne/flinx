@@ -17,7 +17,10 @@ pub(crate) use file_index::{browse_directory_path, direct_path};
 pub use grep::{grep_in_roots, GrepMatch};
 pub use math::eval_math_expression;
 pub(crate) use math::format_number;
-pub use plugins::{load_local_plugins, LocalPlugin, PluginManifest};
+pub use plugins::{
+    load_local_plugins, scaffold_sample_plugin, scan_local_plugins, LocalPlugin,
+    LocalPluginsScanResult, PluginLoadError, PluginLoadErrorKind, PluginManifest,
+};
 pub use preview::preview_file;
 pub use script_filter::{
     execute_script_filter, parse_script_filter_output, ScriptFilterItem, ScriptFilterResult,
@@ -658,7 +661,7 @@ pub fn evaluate_inline_query(query: &str) -> Vec<QuickUtilityResult> {
         let already_radix = (q.starts_with("0x") || q.starts_with("0X")) && !q.contains(' ');
         if !already_radix {
             let formatted = format_number(val);
-            let subtitle = if (val - val.round()).abs() < 1e-10 && val >= 0.0 && val < 1e15 {
+            let subtitle = if (val - val.round()).abs() < 1e-10 && (0.0..1e15).contains(&val) {
                 Some(format!("HEX 0x{:X}", val.round() as u64))
             } else {
                 None
